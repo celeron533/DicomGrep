@@ -13,6 +13,11 @@ The application does not upload files.
 4. Multi-thread search (depend on logic CPU numbers)
 5. Simple file operations 📄 (open directory, open file, etc.)
 
+![Main Window](./README_images/01_SearchResult.png "Main Window")
+![DICOM Tag Lookup](./README_images/02_Dictionary.png "DICOM Tag Lookup")
+![Tag Value Details](./README_images/03_TagDetails.png "Tag Value Details")
+![About](./README_images/04_About.png "About")
+
 The original C# project is retired. DicomGrep has been rewritten in Rust with
 AI, bringing cross-platform support and better performance.
 
