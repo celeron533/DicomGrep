@@ -1,0 +1,45 @@
+name: Update DICOM dictionaries
+
+on:
+  schedule:
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-dicom-dictionaries
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Test dictionary generator
+        run: npm run test:dictionary
+      - name: Generate and compare dictionaries
+        run: npm run dictionary:update -- --update-if-changed
+      - name: Create or update dictionary PR
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/update-dicom-dictionaries
+          delete-branch: true
+          commit-message: Update DICOM dictionaries
+          title: Update DICOM dictionaries
+          add-paths: |
+            data/tags.csv
+            data/uids.csv
+            data/metadata.json
+          body: |
+            Automated update of the DICOM PS3.6 dictionaries and snapshot metadata.
+
+            This PR is created using GITHUB_TOKEN, so its platform build workflows
+            must be started manually on the PR branch.

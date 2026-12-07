@@ -1,0 +1,48 @@
+name: Build Linux
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: npm ci
+      - name: Check project versions
+        run: npm run version:check
+      - name: Test version synchronization
+        run: npm run test:version
+      - name: Test core and CLI
+        run: cargo test --locked
+      - name: Test Tauri backend
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Build CLI
+        run: cargo build --locked --release --bin dicom-grep
+      - name: Build Tauri GUI
+        run: npm run tauri -- build --no-bundle -- --locked
+      - name: Package artifact
+        run: |
+          tar -czf "$RUNNER_TEMP/dicom-grep-linux.tar.gz" \
+            -C "$GITHUB_WORKSPACE/target/release" dicom-grep \
+            -C "$GITHUB_WORKSPACE/target/release" dicom-grep-gui \
+            -C "$GITHUB_WORKSPACE/data" metadata.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dicom-grep-linux
+          path: ${{ runner.temp }}/dicom-grep-linux.tar.gz
+          if-no-files-found: error

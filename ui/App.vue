@@ -1,0 +1,701 @@
+<script setup lang="ts">
+import { getVersion } from "@tauri-apps/api/app";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, computed, watch } from "vue";
+import { resolveLocale, translate, type LanguagePreference } from "./i18n";
+import type { MessageKey } from "./locales/en";
+import RecentSearches from "./RecentSearches.vue";
+import { vResizableColumns } from "./resizableColumns";
+
+type DialogKind = "tag" | "sop" | "details" | "about";
+type ThemePreference = "system" | "light" | "dark";
+type FontSize = "small" | "default" | "large" | "extra-large";
+type History = { search_path: string; file_types: string; sop_class_uid: string; tag: string; private_creator: string; value: string };
+type Settings = History & {
+  case_sensitive: boolean; whole_word: boolean; include_subfolders: boolean;
+  pattern: string; search_threads: number; history: History[]; theme: ThemePreference; language: LanguagePreference; font_size: FontSize;
+};
+type FileRow = { id: number; filename: string; directory: string; full_path: string; patient: string; sop_name: string; sop_uid: string; matches: number };
+type Item = { tag: string; value: string; buffer: number[]; name: string; keyword: string; vr: string; vm: string; retired: boolean; private: boolean; private_creator: string | null };
+type TagEntry = { Tag: string; Name: string; Keyword: string; VR: string; VM: string; IsRetired: boolean; PrivateCreator?: string | null };
+type UidEntry = { UID: string; Name: string; Keyword: string; Type: string; IsRetired: boolean };
+type Snapshot = { generation: number; working: boolean; total: number; searched: number; matches: number; current: string; status: string; issues: string[]; results: FileRow[] };
+type ExportProgress = { phase: "started"; total: number } | { phase: "processing"; completed: number; total: number } | { phase: "saving"; total: number };
+type ExportResult = { status: "saved"; path: string } | { status: "cancelled" | "dismissed" };
+type ExportSession = { id: string; phase: "choosing" | "processing" | "saving"; completed: number; total: number; cancelling: boolean; cancelError: unknown | null; cancelOnStart: boolean };
+
+function defaultSettings(): Settings {
+  return {
+    search_path: ".", file_types: "*.dcm", sop_class_uid: "", tag: "", private_creator: "", value: "",
+    case_sensitive: false, whole_word: false, include_subfolders: false,
+    pattern: "Normal", search_threads: 0, history: [], theme: "system", language: "system", font_size: "default",
+  };
+}
+const form = reactive<Settings>(defaultSettings());
+const systemLanguage = ref(navigator.language);
+const locale = computed(() => resolveLocale(form.language, systemLanguage.value));
+function t(key: MessageKey, values?: Record<string, string | number>) {
+  return translate(locale.value, key, values);
+}
+const columnLabels = computed(() => {
+  const current = locale.value;
+  return {
+    resize: (name: string) => translate(current, "resizeColumn", { name }),
+    width: (count: number) => translate(current, "pixels", { count }),
+  };
+});
+const activeDialog = ref<DialogKind | null>(null);
+const dialog = ref<HTMLDialogElement | null>(null);
+const appVersion = ref("");
+const projectHomepage = ref("");
+const homepageError = ref<string | null>(null);
+const exportDialog = ref<HTMLDialogElement | null>(null);
+const exportSession = ref<ExportSession | null>(null);
+let exportTask: Promise<boolean> | null = null;
+let exportCancelTask: Promise<void> | null = null;
+let exportSequence = 0;
+const workspace = ref<HTMLElement | null>(null);
+const results = ref<HTMLElement | null>(null);
+const criteriaWidth = ref(280);
+const workspaceWidth = ref(0);
+const splitterSize = 8;
+const minimumCriteriaWidth = 180;
+const minimumResultsWidth = 180;
+const maximumCriteriaWidth = computed(() => Math.max(minimumCriteriaWidth,
+  Math.min(workspaceWidth.value * 0.6, workspaceWidth.value - splitterSize - minimumResultsWidth)));
+const displayedCriteriaWidth = computed(() => Math.min(criteriaWidth.value, maximumCriteriaWidth.value));
+const resultsHeight = ref(0);
+const filesHeightRatio = ref(0.5);
+const availableResultsHeight = computed(() => Math.max(0, resultsHeight.value - splitterSize));
+const minimumFilesHeight = computed(() => availableResultsHeight.value * 0.2);
+const maximumFilesHeight = computed(() => availableResultsHeight.value * 0.8);
+const displayedFilesHeight = computed(() => availableResultsHeight.value * filesHeightRatio.value);
+let resizeObserver: ResizeObserver | undefined;
+type SplitterAxis = "criteria" | "files";
+let drag: { pointerId: number; axis: SplitterAxis; position: number; size: number } | null = null;
+const rows = ref<FileRow[]>([]);
+const selected = ref<FileRow | null>(null);
+const details = ref<Item[]>([]);
+const inspected = ref<Item | null>(null);
+const detailsLoading = ref(false);
+const tagEntries = ref<TagEntry[]>([]);
+const uidEntries = ref<UidEntry[]>([]);
+const lookupFilter = ref("");
+const dictionaryWarnings = ref<string[]>([]);
+const resultPage = ref(0);
+const sortKey = ref<keyof FileRow | null>(null);
+const descending = ref(false);
+const state = reactive({ generation: 0, working: false, total: 0, searched: 0, matches: 0, current: "", status: "Ready", issues: [] as string[] });
+const searchProgress = computed(() => {
+  if (state.total === 0) return { matched: 0, unmatched: 0 };
+  return {
+    matched: state.matches / state.total * 100,
+    unmatched: (state.searched - state.matches) / state.total * 100,
+  };
+});
+const error = ref<{ key: MessageKey; cause?: unknown } | null>(null);
+const launching = ref(false);
+const memory = ref<number | null>(null);
+const memoryError = ref<unknown>(null);
+const maxThreads = Math.max(1, navigator.hardwareConcurrency || 1);
+const listeners: UnlistenFn[] = [];
+let ready = false;
+let disposed = false;
+let pollTimer: number | undefined;
+let memoryTimer: number | undefined;
+let saveTimer: number | undefined;
+let saveQueue = Promise.resolve(true);
+let themeQueue = Promise.resolve();
+let languageQueue = Promise.resolve();
+let languageReady = false;
+let fontSizeQueue = Promise.resolve();
+let fontSizeReady = false;
+let detailRequest = 0;
+let exportEnabled = false;
+let exportMenuQueue = Promise.resolve();
+let closing = false;
+let contextMenuReady = false;
+let contextMenuPending = false;
+
+const sortedRows = computed(() => {
+  const key = sortKey.value;
+  if (key === null) return rows.value;
+  return [...rows.value].sort((a, b) => {
+    const left = a[key], right = b[key];
+    const comparison = typeof left === "number" && typeof right === "number"
+      ? left - right : String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: "base" });
+    return descending.value ? -comparison : comparison;
+  });
+});
+const recentSearchLabels = computed(() => form.history.map(entry =>
+  `${entry.search_path} | ${entry.tag}${entry.private_creator ? ` (${entry.private_creator})` : ""} | ${entry.value}`));
+const visibleRows = computed(() => sortedRows.value.slice(resultPage.value * 200, (resultPage.value + 1) * 200));
+const filteredTags = computed(() => {
+  const filter = lookupFilter.value.toLowerCase();
+  return tagEntries.value.filter(entry =>
+    [entry.Tag, entry.Name, entry.Keyword, entry.VR, entry.VM, entry.PrivateCreator ?? ""].some(value => value.toLowerCase().includes(filter)));
+});
+const filteredUids = computed(() => {
+  const filter = lookupFilter.value.toLowerCase();
+  return uidEntries.value.filter(entry => [entry.UID, entry.Name, entry.Keyword, entry.Type].some(value => value.toLowerCase().includes(filter)));
+});
+const lookupCount = computed(() => activeDialog.value === "tag" ? filteredTags.value.length : filteredUids.value.length);
+const bufferText = computed(() => {
+  const buffer = inspected.value?.buffer ?? [];
+  const lines: string[] = [];
+  for (let i = 0; i < buffer.length; i += 16) lines.push(buffer.slice(i, i + 16).map(byte => byte.toString(16).padStart(2, "0").toUpperCase()).join(" "));
+  return lines.join("\n");
+});
+const errorText = computed(() => error.value
+  ? `${t(error.value.key)}${error.value.cause === undefined ? "" : `: ${String(error.value.cause)}`}` : "");
+const memoryText = computed(() => memory.value === null
+  ? `${t("memoryUnavailable")}${memoryError.value === null ? "" : `: ${String(memoryError.value)}`}`
+  : `${(memory.value / 1048576).toFixed(1)} MB`);
+const statusText = computed(() => {
+  const statuses: Record<string, MessageKey> = {
+    Ready: "ready", Searching: "searching", "Search complete": "searchComplete",
+    "Search cancelled": "searchCancelled", "Search failed": "searchFailed",
+    "Copied file name": "copiedName", "Copied full path": "copiedPath",
+  };
+  if (state.status.startsWith("Exported results to ")) return t("exportedTo", { path: state.status.slice(20) });
+  const key = statuses[state.status];
+  return key ? t(key) : state.status;
+});
+
+function updateSystemLanguage() { systemLanguage.value = navigator.language; }
+function synchronizeLanguage() {
+  document.documentElement.lang = locale.value;
+  if (!isTauri() || !languageReady) return;
+  const labels = {
+    file: t("file"), view: t("view"), help: t("help"), theme: t("theme"), language: t("language"),
+    system: t("system"), english: t("english"), chinese: t("chinese"), light: t("light"), dark: t("dark"),
+    fontSize: t("fontSize"), small: t("small"), fontDefault: t("fontDefault"), large: t("large"), extraLarge: t("extraLarge"),
+    exportResults: t("exportResults"), exit: t("exit"), about: t("about"),
+  };
+  const language = form.language;
+  languageQueue = languageQueue.then(async () => {
+    try { await invoke("set_menu_language", { labels, language }); }
+    catch (cause) { showError("errorLanguageMenu", cause); }
+  });
+}
+watch([locale, () => form.language], synchronizeLanguage);
+
+function changeLanguage(language: LanguagePreference) {
+  if (form.language === language) synchronizeLanguage();
+  else form.language = language;
+}
+
+function synchronizeFontSize() {
+  document.documentElement.dataset.fontSize = form.font_size;
+  if (!isTauri() || !fontSizeReady) return;
+  const fontSize = form.font_size;
+  fontSizeQueue = fontSizeQueue.then(async () => {
+    try { await invoke("set_font_size", { fontSize }); }
+    catch (cause) { showError("errorFontSizeMenu", cause); }
+  });
+}
+watch(() => form.font_size, synchronizeFontSize);
+
+function changeFontSize(fontSize: FontSize) {
+  if (form.font_size === fontSize) synchronizeFontSize();
+  else form.font_size = fontSize;
+}
+
+function adjustCriteriaWidth(width: number) {
+  criteriaWidth.value = Math.max(minimumCriteriaWidth, Math.min(maximumCriteriaWidth.value, width));
+}
+
+function adjustFilesHeight(height: number) {
+  if (availableResultsHeight.value <= 0) return;
+  const clamped = Math.max(minimumFilesHeight.value, Math.min(maximumFilesHeight.value, height));
+  filesHeightRatio.value = clamped / availableResultsHeight.value;
+}
+
+function startSplitterDrag(event: PointerEvent, axis: SplitterAxis) {
+  if (event.button !== 0 || drag !== null) return;
+  drag = {
+    pointerId: event.pointerId, axis,
+    position: axis === "criteria" ? event.clientX : event.clientY,
+    size: axis === "criteria" ? displayedCriteriaWidth.value : displayedFilesHeight.value,
+  };
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  event.preventDefault();
+}
+
+function moveSplitter(event: PointerEvent) {
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  if (drag.axis === "criteria") adjustCriteriaWidth(drag.size + event.clientX - drag.position);
+  else adjustFilesHeight(drag.size + event.clientY - drag.position);
+}
+
+function endSplitterDrag(event: PointerEvent) {
+  if (event.pointerId === drag?.pointerId) drag = null;
+}
+
+function splitterKeydown(event: KeyboardEvent, axis: SplitterAxis) {
+  const current = axis === "criteria" ? displayedCriteriaWidth.value : displayedFilesHeight.value;
+  const min = axis === "criteria" ? minimumCriteriaWidth : minimumFilesHeight.value;
+  const max = axis === "criteria" ? maximumCriteriaWidth.value : maximumFilesHeight.value;
+  let next: number;
+  switch (event.key) {
+    case "ArrowLeft": if (axis !== "criteria") return; next = current - 10; break;
+    case "ArrowRight": if (axis !== "criteria") return; next = current + 10; break;
+    case "ArrowUp": if (axis !== "files") return; next = current - 10; break;
+    case "ArrowDown": if (axis !== "files") return; next = current + 10; break;
+    case "Home": next = min; break;
+    case "End": next = max; break;
+    default: return;
+  }
+  if (axis === "criteria") adjustCriteriaWidth(next);
+  else adjustFilesHeight(next);
+  event.preventDefault();
+}
+
+function showError(key: MessageKey, cause?: unknown) {
+  error.value = { key, cause };
+}
+
+function changeTheme(theme: ThemePreference) {
+  themeQueue = themeQueue.then(async () => {
+    try {
+      await invoke("set_theme", { theme });
+      form.theme = theme;
+      document.documentElement.dataset.theme = theme;
+    } catch (cause) {
+      try { await invoke("set_theme", { theme: form.theme }); }
+      catch (restoreCause) {
+        showError("errorThemeRestore", `${String(cause)}; ${String(restoreCause)}`);
+        return;
+      }
+      showError("errorTheme", cause);
+    }
+  });
+}
+
+function snapshotSettings(): Settings {
+  return JSON.parse(JSON.stringify(form)) as Settings;
+}
+
+function saveSettings(): Promise<boolean> {
+  if (!ready) return Promise.resolve(true);
+  window.clearTimeout(saveTimer);
+  const settings = snapshotSettings();
+  saveQueue = saveQueue.then(async () => {
+    try { await invoke("save_settings", { settings }); return true; }
+    catch (cause) { showError("errorSaveSettings", cause); return false; }
+  });
+  return saveQueue;
+}
+
+watch(form, () => {
+  if (!ready) return;
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => void saveSettings(), 400);
+}, { deep: true });
+
+async function openDialog(kind: DialogKind) {
+  if (exportSession.value || closing) return;
+  if (kind === "about") {
+    homepageError.value = null;
+    try { appVersion.value = await getVersion(); }
+    catch (cause) { showError("errorLoadVersion", cause); return; }
+    try { projectHomepage.value = await invoke<string>("project_homepage"); }
+    catch (cause) { showError("errorLoadProjectHomepage", cause); return; }
+  }
+  if (kind === "tag" || kind === "sop") {
+    lookupFilter.value = "";
+    try {
+      if (kind === "tag" && !tagEntries.value.length) tagEntries.value = await invoke<TagEntry[]>("tag_dictionary");
+      if (kind === "sop" && !uidEntries.value.length) uidEntries.value = await invoke<UidEntry[]>("uid_dictionary");
+    } catch (cause) { showError("errorDictionary", cause); return; }
+  }
+  if (exportSession.value || closing) return;
+  activeDialog.value = kind;
+  await nextTick();
+  dialog.value?.showModal();
+}
+
+function closeDialog() { dialog.value?.close(); }
+function dialogClosed() { if (!dialog.value?.open) activeDialog.value = null; }
+
+async function openProjectHomepage() {
+  homepageError.value = null;
+  try { await invoke("open_project_homepage"); }
+  catch (cause) { homepageError.value = String(cause); }
+}
+
+function chooseTag(entry: TagEntry) {
+  if (entry.PrivateCreator != null) {
+    form.tag = entry.Tag;
+    form.private_creator = entry.PrivateCreator;
+  } else {
+    form.tag = entry.Tag.replace(/[xX]/g, "0");
+    form.private_creator = "";
+  }
+  closeDialog();
+}
+function chooseUid(entry: UidEntry) { form.sop_class_uid = entry.UID; closeDialog(); }
+
+function sort(column: keyof FileRow) {
+  if (sortKey.value === column) descending.value = !descending.value;
+  else { sortKey.value = column; descending.value = false; }
+  resultPage.value = 0;
+}
+
+async function selectFile(row: FileRow) {
+  selected.value = row;
+  details.value = [];
+  detailsLoading.value = true;
+  const request = ++detailRequest;
+  try {
+    const items = await invoke<Item[]>("inspect_result", { generation: state.generation, id: row.id });
+    if (request === detailRequest) details.value = items;
+  } catch (cause) {
+    if (request === detailRequest) showError("errorInspect", cause);
+  } finally {
+    if (request === detailRequest) detailsLoading.value = false;
+  }
+}
+
+async function updateExportMenu(enabled: boolean) {
+  exportMenuQueue = exportMenuQueue.then(async () => {
+    if (exportEnabled === enabled) return;
+    try { await invoke("set_export_enabled", { enabled }); exportEnabled = enabled; }
+    catch (cause) { showError("errorExportMenu", cause); }
+  });
+  await exportMenuQueue;
+}
+
+async function refreshSearch() {
+  if (disposed) return;
+  try {
+    const snapshot = await invoke<Snapshot>("search_snapshot", { offset: rows.value.length });
+    if (snapshot.generation !== state.generation) {
+      sortKey.value = null;
+      descending.value = false;
+      resultPage.value = 0;
+      rows.value = [];
+      selected.value = null;
+      details.value = [];
+      detailRequest++;
+      state.generation = snapshot.generation;
+      if (snapshot.results.length && snapshot.results[0]?.id !== 0) {
+        pollTimer = window.setTimeout(() => void refreshSearch(), 50);
+        return;
+      }
+    }
+    Object.assign(state, { working: snapshot.working, total: snapshot.total, searched: snapshot.searched,
+      matches: snapshot.matches, current: snapshot.current, status: snapshot.status, issues: snapshot.issues });
+    rows.value.push(...snapshot.results);
+    if (!selected.value && rows.value.length) void selectFile(rows.value[0]!);
+    await updateExportMenu(!state.working && state.matches > 0 && !exportSession.value);
+    pollTimer = window.setTimeout(() => void refreshSearch(), rows.value.length < state.matches ? 50 : state.working ? 250 : 500);
+  } catch (cause) {
+    showError("errorSearchUpdate", cause);
+    pollTimer = window.setTimeout(() => void refreshSearch(), 2000);
+  }
+}
+
+async function startSearch(inResults: boolean) {
+  if (launching.value || exportSession.value) return;
+  launching.value = true;
+  error.value = null;
+  try {
+    const settings = await invoke<Settings>("start_search", { settings: snapshotSettings(), inResults });
+    form.history = settings.history.map(entry => ({ ...entry, private_creator: entry.private_creator ?? "" }));
+    await saveSettings();
+  } catch (cause) { showError("errorStartSearch", cause); }
+  finally { launching.value = false; }
+}
+async function cancelSearch() {
+  try { await invoke("cancel_search"); }
+  catch (cause) { showError("errorCancelSearch", cause); }
+}
+async function chooseFolder() {
+  try {
+    const path = await invoke<string | null>("choose_folder", { directory: form.search_path });
+    if (path !== null) form.search_path = path;
+  } catch (cause) { showError("errorChooseFolder", cause); }
+}
+async function exportResults() {
+  if (exportSession.value || closing || launching.value || state.working || dialog.value?.open) return;
+  const session: ExportSession = reactive({ id: `${Date.now()}-${++exportSequence}`, phase: "choosing", completed: 0, total: 0, cancelling: false, cancelError: null, cancelOnStart: false });
+  exportSession.value = session;
+  void updateExportMenu(false);
+  exportTask = runExport(session);
+  await exportTask;
+}
+
+async function runExport(session: ExportSession) {
+  let success = true;
+  let exportError: unknown;
+  const progress = new Channel<ExportProgress>();
+  progress.onmessage = event => {
+    if (exportSession.value !== session) return;
+    session.total = event.total;
+    if (event.phase === "started") {
+      session.phase = "processing";
+      void nextTick().then(() => {
+        if (exportSession.value === session && !exportDialog.value?.open) exportDialog.value?.showModal();
+      });
+      if (session.cancelOnStart) void cancelExport();
+    } else if (event.phase === "processing") {
+      session.completed = event.completed;
+    } else {
+      session.completed = event.total;
+      session.phase = "saving";
+    }
+  };
+  try {
+    const result = await invoke<ExportResult>("export_results", { textFileLabel: t("textFiles"), jobId: session.id, progress });
+    if (result.status === "saved") state.status = `Exported results to ${result.path}`;
+  } catch (cause) { success = false; exportError = cause; }
+  finally {
+    if (exportCancelTask) await exportCancelTask;
+    if (exportDialog.value?.open) exportDialog.value.close();
+    if (!success && session.cancelError !== null) {
+      showError("errorExport", `${String(exportError)}; ${t("errorCancelExport")}: ${String(session.cancelError)}`);
+    } else if (!success) showError("errorExport", exportError);
+    else if (session.cancelError !== null) showError("errorCancelExport", session.cancelError);
+    if (exportSession.value === session) exportSession.value = null;
+    exportTask = null;
+    void updateExportMenu(!state.working && state.matches > 0);
+  }
+  return success && session.cancelError === null;
+}
+
+async function cancelExport() {
+  const session = exportSession.value;
+  if (!session) return;
+  if (exportCancelTask) return exportCancelTask;
+  if (session.cancelling) return;
+  if (session.phase === "choosing") { session.cancelOnStart = true; return; }
+  session.cancelling = true;
+  session.cancelError = null;
+  const task = (async () => {
+    try {
+      const accepted = await invoke<boolean>("cancel_export", { jobId: session.id });
+      if (!accepted && exportSession.value === session) session.cancelling = false;
+    } catch (cause) {
+      session.cancelError = cause;
+      session.cancelling = false;
+    }
+  })();
+  exportCancelTask = task;
+  await task;
+  if (exportCancelTask === task) exportCancelTask = null;
+}
+type FileAction = { generation: number; id: number; action: "open" | "folder" | "copy_name" | "copy_path" };
+async function fileAction({ generation, id, action }: FileAction) {
+  try {
+    await invoke("file_action", { generation, id, action });
+    if (action.startsWith("copy_")) state.status = action === "copy_name" ? "Copied file name" : "Copied full path";
+  } catch (cause) { showError("errorFileAction", cause); }
+}
+async function showContext(event: MouseEvent, row: FileRow) {
+  if (contextMenuPending) return;
+  void selectFile(row);
+  if (!contextMenuReady) { showError("errorNativeMenu"); return; }
+  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const position = event.button === 0 ? { x: bounds.left, y: bounds.bottom } : null;
+  const labels = { openFile: t("openFile"), openDirectory: t("openDirectory"), copyName: t("copyName"), copyPath: t("copyPath") };
+  contextMenuPending = true;
+  try { await invoke("show_result_menu", { generation: state.generation, id: row.id, labels, position }); }
+  catch (cause) { showError("errorContextMenu", cause); }
+  finally { contextMenuPending = false; }
+}
+function applyHistory(index: number) {
+  const entry = form.history[index];
+  if (entry) Object.assign(form, entry, { private_creator: entry.private_creator ?? "" });
+}
+async function updateMemory() {
+  try { memory.value = await invoke<number>("sample_memory"); memoryError.value = null; }
+  catch (cause) { memory.value = null; memoryError.value = cause; }
+  if (!disposed) memoryTimer = window.setTimeout(() => void updateMemory(), 3000);
+}
+async function exitApp() {
+  if (closing) return;
+  closing = true;
+  try {
+    const session = exportSession.value;
+    const task = exportTask;
+    if (session && task) {
+      await cancelExport();
+      if (!await task) return;
+    }
+    await nextTick();
+    await Promise.all([themeQueue, languageQueue, fontSizeQueue]);
+    if (await saveSettings()) await invoke("exit_app");
+  } catch (cause) { showError("errorExit", cause); }
+  finally { closing = false; }
+}
+
+onMounted(async () => {
+  window.addEventListener("languagechange", updateSystemLanguage);
+  synchronizeLanguage();
+  if (workspace.value) workspaceWidth.value = workspace.value.clientWidth;
+  resizeObserver = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      if (entry.target === workspace.value) workspaceWidth.value = entry.contentRect.width;
+      if (entry.target === results.value) resultsHeight.value = entry.contentRect.height;
+    }
+  });
+  if (workspace.value) resizeObserver.observe(workspace.value);
+  if (results.value) resizeObserver.observe(results.value);
+  if (!isTauri()) { showError("errorBackend"); return; }
+  try { dictionaryWarnings.value = await invoke<string[]>("dictionary_warnings"); }
+  catch (cause) { showError("errorDictionaryWarnings", cause); }
+  try {
+    const settings = await invoke<Settings>("load_settings");
+    Object.assign(form, settings, {
+      private_creator: settings.private_creator ?? "",
+      history: settings.history.map(entry => ({ ...entry, private_creator: entry.private_creator ?? "" })),
+    });
+    await nextTick();
+    ready = true;
+  } catch (cause) {
+    Object.assign(form, defaultSettings());
+    showError("errorLoadSettings", cause);
+  }
+  document.documentElement.dataset.theme = form.theme;
+  synchronizeFontSize();
+  try { await invoke("set_theme", { theme: form.theme }); }
+  catch (cause) { showError("errorSyncTheme", cause); }
+  try {
+    listeners.push(await listen<ThemePreference>("theme-requested", event => changeTheme(event.payload)));
+    listeners.push(await listen<LanguagePreference>("language-requested", event => changeLanguage(event.payload)));
+    listeners.push(await listen<FontSize>("font-size-requested", event => changeFontSize(event.payload)));
+    listeners.push(await listen<FileAction>("file-action-requested", event => void fileAction(event.payload)));
+    contextMenuReady = true;
+    languageReady = true;
+    synchronizeLanguage();
+    fontSizeReady = true;
+    synchronizeFontSize();
+    listeners.push(await listen("open-about", () => void openDialog("about")));
+    listeners.push(await listen("export-results", () => void exportResults()));
+    listeners.push(await listen("exit-requested", () => void exitApp()));
+    listeners.push(await getCurrentWindow().onCloseRequested(async event => {
+      event.preventDefault();
+      await exitApp();
+    }));
+  } catch (cause) { showError("errorNativeMenu", cause); }
+  if (!disposed) { void refreshSearch(); void updateMemory(); }
+});
+onBeforeUnmount(() => {
+  disposed = true;
+  window.removeEventListener("languagechange", updateSystemLanguage);
+  resizeObserver?.disconnect();
+  window.clearTimeout(pollTimer); window.clearTimeout(memoryTimer); window.clearTimeout(saveTimer);
+  listeners.forEach(unlisten => unlisten());
+});
+</script>
+
+<template>
+  <div class="app">
+    <div v-if="error" class="error" role="alert">{{ errorText }} <button :aria-label="t('close')" @click="error = null">×</button></div>
+    <main ref="workspace" class="workspace">
+      <aside id="search-criteria" class="criteria" :style="{ width: `${displayedCriteriaWidth}px` }">
+        <h2>{{ t("searchCriteria") }}</h2>
+        <label for="search-path">{{ t("searchPath") }}</label>
+        <div class="field-with-button"><input id="search-path" v-model="form.search_path"><button :title="t('chooseFolder')" :aria-label="t('chooseFolder')" @click="chooseFolder">...</button></div>
+        <label for="file-types">{{ t("fileTypes") }}</label><input id="file-types" v-model="form.file_types">
+        <label for="sop-uid">{{ t("sopUid") }}</label>
+        <div class="field-with-button"><input id="sop-uid" v-model="form.sop_class_uid"><button :aria-label="t('sopDictionary')" @click="openDialog('sop')">...</button></div>
+        <label for="dicom-tag">{{ t("dicomTag") }}</label>
+        <div class="field-with-button"><input id="dicom-tag" v-model="form.tag"><button :aria-label="t('tagDictionary')" @click="openDialog('tag')">...</button></div>
+        <label for="private-creator">{{ t("privateCreator") }}</label><input id="private-creator" v-model="form.private_creator">
+        <label for="tag-value">{{ t("tagValue") }}</label><input id="tag-value" v-model="form.value">
+        <RecentSearches :entries="recentSearchLabels" :label="t('recentSearches')" @select="applyHistory" />
+        <div class="button-row">
+          <button :disabled="launching || state.working || !isTauri()" @click="startSearch(false)">{{ t("search") }}</button>
+          <button :disabled="launching || state.working || !state.matches" @click="startSearch(true)">{{ t("searchInResults") }}</button>
+          <button :disabled="!state.working" @click="cancelSearch">{{ t("cancel") }}</button>
+        </div>
+        <label class="check"><input v-model="form.case_sensitive" type="checkbox"> {{ t("caseSensitive") }}</label>
+        <label class="check"><input v-model="form.whole_word" type="checkbox"> {{ t("wholeValue") }}</label>
+        <label class="inline-field">{{ t("pattern") }} <select v-model="form.pattern"><option value="Normal">{{ t("normal") }}</option><option value="Wildcard">{{ t("wildcard") }}</option><option value="Regex">{{ t("regex") }}</option></select></label>
+        <label class="check"><input v-model="form.include_subfolders" type="checkbox"> {{ t("includeSubfolders") }}</label>
+        <label class="inline-field">{{ t("threads") }} <select v-model.number="form.search_threads"><option :value="0">{{ t("auto") }}</option><option v-for="count in maxThreads" :key="count" :value="count">{{ count }}</option></select></label>
+      </aside>
+      <div class="splitter" role="separator" :aria-label="t('resizeCriteria')" aria-orientation="vertical"
+           aria-controls="search-criteria" :aria-valuemin="minimumCriteriaWidth"
+           :aria-valuemax="Math.round(maximumCriteriaWidth)" :aria-valuenow="Math.round(displayedCriteriaWidth)"
+           tabindex="0" @pointerdown="startSplitterDrag($event, 'criteria')" @pointermove="moveSplitter"
+           @pointerup="endSplitterDrag" @pointercancel="endSplitterDrag" @lostpointercapture="endSplitterDrag"
+           @keydown="splitterKeydown($event, 'criteria')"></div>
+      <section ref="results" class="results" :aria-label="t('results')">
+        <section id="matching-files" class="result-pane files-pane" aria-labelledby="files-heading"
+                 :style="{ height: resultsHeight ? `${displayedFilesHeight}px` : 'calc(50% - 4px)' }">
+          <div class="table-scroll">
+            <h3 id="files-heading">{{ t("matchingFiles") }} ({{ state.matches }})</h3>
+            <div v-if="rows.length > 200" class="pagination"><button :disabled="resultPage === 0" @click="resultPage--">{{ t("previous") }}</button> {{ resultPage + 1 }} / {{ Math.ceil(rows.length / 200) }} <button :disabled="(resultPage + 1) * 200 >= rows.length" @click="resultPage++">{{ t("next") }}</button></div>
+            <table v-resizable-columns="columnLabels" class="files-table">
+              <thead><tr><th v-for="column in ([['filename','filename'],['patient','patient'],['sop_name','sopClass'],['matches','matches'],['sop_uid','sopUid'],['directory','locatedIn']] as const)" :key="column[0]"><button class="sort-button" @click="sort(column[0])">{{ t(column[1]) }}{{ sortKey === column[0] ? (descending ? ' ↓' : ' ↑') : '' }}</button></th></tr></thead>
+              <tbody><tr v-for="row in visibleRows" :key="row.id" :class="{ selected: selected?.id === row.id }" tabindex="0" @click="selectFile(row)" @keydown.enter="selectFile(row)" @contextmenu.prevent.stop="showContext($event, row)">
+                <td :title="row.filename">{{ row.filename }}</td><td :title="row.patient">{{ row.patient }}</td><td :title="row.sop_name">{{ row.sop_name }}</td><td>{{ row.matches }}</td><td>{{ row.sop_uid }}</td><td :title="row.directory">{{ row.directory }}</td>
+              </tr></tbody>
+            </table>
+          </div>
+        </section>
+        <div class="splitter results-splitter" role="separator" :aria-label="t('resizeFiles')"
+             aria-orientation="horizontal" aria-controls="matching-files"
+             :aria-valuemin="Math.round(minimumFilesHeight)" :aria-valuemax="Math.round(maximumFilesHeight)"
+             :aria-valuenow="Math.round(displayedFilesHeight)" tabindex="0"
+             @pointerdown="startSplitterDrag($event, 'files')" @pointermove="moveSplitter"
+             @pointerup="endSplitterDrag" @pointercancel="endSplitterDrag" @lostpointercapture="endSplitterDrag"
+             @keydown="splitterKeydown($event, 'files')"></div>
+        <section class="result-pane tags-pane" aria-labelledby="tags-heading"><div class="table-scroll">
+          <h3 id="tags-heading">{{ t("matchedTags") }}</h3>
+          <p v-if="detailsLoading">{{ t("loadingDetails") }}</p><p v-else-if="!selected">{{ t("selectFile") }}</p>
+          <table v-else v-resizable-columns="columnLabels" class="tags-table"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("name") }}</th><th>{{ t("value") }}</th><th>{{ t("details") }}</th></tr></thead>
+            <tbody><tr v-for="(item, index) in details" :key="index"><td class="mono">{{ item.tag }}</td><td>{{ item.name === "Unknown Tag" ? t("unknownTag") : item.name }}</td><td :title="item.value">{{ item.value }}</td><td><button @click="inspected = item; openDialog('details')">{{ t("inspect") }}</button></td></tr></tbody>
+          </table>
+        </div></section>
+      </section>
+    </main>
+    <details v-if="state.issues.length" class="issues"><summary>{{ t("searchIssues", { count: state.issues.length }) }}</summary><div v-for="(issue, index) in state.issues" :key="index">{{ issue }}</div></details>
+    <section v-if="dictionaryWarnings.length" class="issues" role="status" aria-live="polite">
+      <strong>{{ t("dictionaryWarnings") }}</strong>
+      <div v-for="(warning, index) in dictionaryWarnings" :key="index">
+        {{ warning }} <button :aria-label="t('dismissWarning')" @click="dictionaryWarnings.splice(index, 1)">×</button>
+      </div>
+    </section>
+    <footer class="status-bar"><span :title="state.current">{{ statusText }}</span><span class="status-count" :title="t('statusCounts')">{{ state.matches }} / {{ state.searched }} / {{ state.total }}</span>
+      <div class="search-progress" role="progressbar" :aria-label="t('searchProgress')"
+           :aria-valuemin="0" :aria-valuemax="Math.max(1, state.total)" :aria-valuenow="state.searched"
+           :aria-valuetext="t('searchProgressValue', { searched: state.searched, total: state.total, matches: state.matches })"
+           :title="t('searchProgressTooltip')">
+        <div class="progress-matched" :style="{ width: `${searchProgress.matched}%` }"></div><div class="progress-unmatched" :style="{ width: `${searchProgress.unmatched}%` }"></div>
+      </div>
+      <span :title="t('memoryTooltip', { value: memoryText })">{{ memoryText }}</span></footer>
+    <dialog ref="dialog" :class="{ 'lookup-dialog': activeDialog === 'tag' || activeDialog === 'sop' }" @close="dialogClosed">
+      <template v-if="activeDialog === 'tag' || activeDialog === 'sop'">
+        <div class="dialog-heading"><h2>{{ t(activeDialog === "tag" ? "tagDictionaryTitle" : "sopDictionaryTitle") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div>
+        <label class="filter-field">{{ t("filter") }} <input v-model="lookupFilter"></label>
+        <div class="entry-count">{{ lookupCount }} {{ t(activeDialog === "tag" ? "tags" : "uids") }}</div>
+        <div class="lookup-scroll"><table v-if="activeDialog === 'tag'" v-resizable-columns="columnLabels" class="lookup-table"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("privateCreator") }}</th><th>{{ t("name") }}</th><th>{{ t("keyword") }}</th><th>VR</th><th>VM</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredTags" :key="JSON.stringify([entry.Tag, entry.PrivateCreator ?? null])" @dblclick="chooseTag(entry)"><td><button @click="chooseTag(entry)">{{ entry.Tag }}</button></td><td>{{ entry.PrivateCreator ?? "" }}</td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Keyword }}</td><td>{{ entry.VR }}</td><td>{{ entry.VM }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
+          <table v-else v-resizable-columns="columnLabels" class="lookup-table"><thead><tr><th>UID</th><th>{{ t("name") }}</th><th>{{ t("type") }}</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredUids" :key="entry.UID" @dblclick="chooseUid(entry)"><td><button @click="chooseUid(entry)">{{ entry.UID }}</button></td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Type }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
+        </div>
+      </template>
+      <template v-else-if="activeDialog === 'details' && inspected">
+        <div class="dialog-heading"><h2>{{ t("tagDetails") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div>
+        <div class="details-metadata"><div class="mono">{{ t("tag") }}: {{ inspected.tag }}</div><div>{{ t("name") }}: {{ inspected.name === "Unknown Tag" ? t("unknownTag") : inspected.name }}</div><div v-if="inspected.private_creator">{{ t("privateCreator") }}: {{ inspected.private_creator }}</div><div>{{ t("keyword") }}: {{ inspected.keyword }}</div><div>VR: {{ inspected.vr }} &nbsp; VM: {{ inspected.vm }}</div><div>{{ t("retired") }}: {{ t(inspected.retired ? "yes" : "no") }} &nbsp; {{ t("private") }}: {{ t(inspected.private ? "yes" : "no") }}</div></div>
+        <label for="display-value">{{ t("displayValue") }}</label><textarea id="display-value" :value="inspected.value" readonly></textarea><div>{{ t("valueBuffer", { count: inspected.buffer.length }) }}</div><pre class="buffer">{{ bufferText }}</pre>
+      </template>
+      <template v-else-if="activeDialog === 'about'"><div class="dialog-heading"><h2>{{ t("aboutTitle") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div><h2>DicomGrep</h2><p>{{ t("version", { version: appVersion }) }}</p><p>{{ t("description") }}</p><p>{{ t("license") }}</p><p class="project-homepage">{{ t("projectHomepage") }}: <a :href="projectHomepage" @click.prevent="openProjectHomepage">{{ projectHomepage }}</a></p><p v-if="homepageError !== null" role="alert">{{ t("errorProjectHomepage") }}: {{ homepageError }}</p></template>
+    </dialog>
+    <dialog ref="exportDialog" aria-labelledby="export-progress-title" @cancel.prevent="cancelExport">
+      <template v-if="exportSession">
+        <div class="dialog-heading"><h2 id="export-progress-title">{{ t("exportProgress") }}</h2></div>
+        <p>{{ t("exportProgressCount", { completed: exportSession.completed, total: exportSession.total }) }}</p>
+        <progress class="export-progress" :value="exportSession.completed" :max="Math.max(1, exportSession.total)"
+                  :aria-label="t('exportProgress')" :aria-valuetext="t('exportProgressCount', { completed: exportSession.completed, total: exportSession.total })"></progress>
+        <p v-if="exportSession.cancelling || exportSession.phase === 'saving'">{{ exportSession.cancelling ? t("exportCancelling") : t("exportSaving") }}</p>
+        <p v-if="exportSession.cancelError !== null" role="alert">{{ t("errorCancelExport") }}: {{ String(exportSession.cancelError) }}</p>
+        <div class="export-actions"><button :disabled="exportSession.cancelling" @click="cancelExport">{{ t("cancel") }}</button></div>
+      </template>
+    </dialog>
+  </div>
+</template>
