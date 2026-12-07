@@ -1,0 +1,16 @@
+#![doc = include_str!("../README.md")]
+
+mod criteria;
+mod dictionary;
+mod search;
+
+/// Project homepage shared by the CLI and desktop application.
+pub const PROJECT_HOMEPAGE: &str = env!("CARGO_PKG_REPOSITORY");
+
+pub use criteria::{MatchPattern, PrivateTag, SearchCriteria};
+pub use dicom_core::Tag;
+pub use dictionary::{Dictionary, DictionaryLoad, TagEntry};
+pub use search::{
+    CancellationToken, CompleteReason, ResultDicomFile, ResultDicomItem, SearchError, SearchEvent,
+    SearchIssue, SearchProgressEvent, SearchReport, SearchService, SearchSummary,
+};

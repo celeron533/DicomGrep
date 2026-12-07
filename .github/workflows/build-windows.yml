@@ -1,0 +1,44 @@
+name: Build Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check project versions
+        run: npm run version:check
+      - name: Test version synchronization
+        run: npm run test:version
+      - name: Test core and CLI
+        run: cargo test --locked
+      - name: Test Tauri backend
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Build CLI
+        run: cargo build --locked --release --bin dicom-grep
+      - name: Build Tauri GUI
+        run: npm run tauri -- build --no-bundle -- --locked
+      - name: Prepare artifact
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'dicom-grep-windows'
+          New-Item -ItemType Directory -Path $output | Out-Null
+          Copy-Item -LiteralPath 'target/release/dicom-grep.exe', 'target/release/dicom-grep-gui.exe', 'data/metadata.json' -Destination $output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dicom-grep-windows
+          path: ${{ runner.temp }}/dicom-grep-windows/
+          if-no-files-found: error
