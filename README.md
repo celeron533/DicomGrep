@@ -1,15 +1,23 @@
 # DicomGrep
 
+DicomGrep searches local DICOM files for metadata values. The same Rust search
+core powers a desktop GUI, a command-line application, and a Rust library.
+Search by DICOM Tag, value, SOP Class UID, or a combination of these criteria.
+The application does not upload files.
+
+## Features
+
+1. 🔎 Search DICOM by specific SOP Class, DICOM Tag and/or Tag value.
+2. When searching the Tag value, you can use also use Wildcard or Regex.
+3. Retain 10 search criteria. 📚
+4. Multi-thread search (depend on logic CPU numbers)
+5. Simple file operations 📄 (open directory, open file, etc.)
+
 The original C# project is retired. DicomGrep has been rewritten in Rust with
 AI, bringing cross-platform support and better performance.
 
 This is a personal project inspired by the author's day-to-day use, so updates
 may be infrequent and unexpected bugs may occur. Pull requests are welcome.
-
-DicomGrep searches local DICOM files for metadata values. The same Rust search
-core powers a desktop GUI, a command-line application, and a Rust library.
-Search by DICOM Tag, value, SOP Class UID, or a combination of these criteria.
-The application does not upload files.
 
 ## 1. Project Overview
 
@@ -27,6 +35,8 @@ not as a published GitHub Release:
 1. Open the repository's [Actions page](https://github.com/celeron533/DicomGrep/actions).
 2. Select a successful **Build Windows** or **Build Linux** workflow run.
 3. Download its `dicom-grep-windows` or `dicom-grep-linux` artifact.
+
+[![Github All Releases](https://img.shields.io/github/downloads/celeron533/DicomGrep/total.svg)](https://github.com/celeron533/DicomGrep/releases)
 
 You may need repository access to download an artifact. Artifacts are retained
 according to the repository's GitHub Actions retention settings.
@@ -247,7 +257,17 @@ decoding**. In particular, an implicit-VR private element may still be decoded
 as `UN` and searched with the existing ASCII fallback; the supplied VR does not
 convert binary values or enable private sequence decoding.
 
-## 4. Developer Guide
+## 4. Old C# versions
+
+Download binary:
+
+<https://github.com/celeron533/DicomGrep/releases/tag/v1.6.8>
+
+Source code branch:
+
+<https://github.com/celeron533/DicomGrep/tree/Retired_CSharp>
+
+## 5. Developer Guide
 
 ### Build and Test
 
