@@ -1,4 +1,4 @@
-name: Build Windows
+name: Build
 
 on:
   push:
@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -18,6 +22,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: npm ci
       - name: Check project versions
         run: npm run version:check
@@ -31,13 +40,30 @@ jobs:
         run: cargo build --locked --release --bin dicom-grep
       - name: Build Tauri GUI
         run: npm run tauri -- build --no-bundle -- --locked
-      - name: Prepare artifact
+      - name: Package Linux artifact
+        if: runner.os == 'Linux'
+        run: |
+          tar -czf "$RUNNER_TEMP/dicom-grep-linux.tar.gz" \
+            -C "$GITHUB_WORKSPACE/target/release" dicom-grep \
+            -C "$GITHUB_WORKSPACE/target/release" dicom-grep-gui \
+            -C "$GITHUB_WORKSPACE/data" metadata.json
+      - name: Upload Linux artifact
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dicom-grep-linux
+          path: ${{ runner.temp }}/dicom-grep-linux.tar.gz
+          if-no-files-found: error
+      - name: Prepare Windows artifact
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP 'dicom-grep-windows'
           New-Item -ItemType Directory -Path $output | Out-Null
           Copy-Item -LiteralPath 'target/release/dicom-grep.exe', 'target/release/dicom-grep-gui.exe', 'data/metadata.json' -Destination $output
-      - uses: actions/upload-artifact@v4
+      - name: Upload Windows artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
         with:
           name: dicom-grep-windows
           path: ${{ runner.temp }}/dicom-grep-windows/

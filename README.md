@@ -38,7 +38,7 @@ Windows and Linux binaries are currently provided as GitHub Actions artifacts,
 not as a published GitHub Release:
 
 1. Open the repository's [Actions page](https://github.com/celeron533/DicomGrep/actions).
-2. Select a successful **Build Windows** or **Build Linux** workflow run.
+2. Select a **Build** workflow run with a successful job for your platform.
 3. Download its `dicom-grep-windows` or `dicom-grep-linux` artifact.
 
 [![Github All Releases](https://img.shields.io/github/downloads/celeron533/DicomGrep/total.svg)](https://github.com/celeron533/DicomGrep/releases)
@@ -376,14 +376,14 @@ Regeneration is explicit, never part of the build.
   change, retaining the previous generation time otherwise. The repository
   must allow GitHub Actions to create pull requests and grant the workflow the
   configured write permissions.
-- **Build Windows** and **Build Linux** run on pushes, pull requests, and
-  manual dispatch. They test the core and desktop backend and upload release
+- **Build** runs on pushes, pull requests, and manual dispatch for Windows and
+  Linux. Its jobs test the core and desktop backend and upload release
   CLI and Tauri GUI binaries with the snapshot metadata. The Linux artifact is
   a tarball to preserve executable permissions. Builds use the dictionary in
   the checked-out commit.
 
 The dictionary workflow uses the default `GITHUB_TOKEN`, so its PR does not
-automatically trigger other workflows. Manually run each build workflow on the
+automatically trigger other workflows. Manually run the build workflow on the
 PR branch to validate it before merging; after a human merge, the push builds
 use the updated snapshot. Manual dispatch requires the workflow to exist on
 the default branch.
