@@ -34,24 +34,25 @@ applications support standard and custom DICOM Tag dictionaries.
 
 ### Download
 
-Windows and Linux binaries are currently provided as GitHub Actions artifacts,
-not as a published GitHub Release:
+Windows and Linux binaries are available from the
+[GitHub Releases page](https://github.com/celeron533/DicomGrep/releases):
 
-1. Open the repository's [Actions page](https://github.com/celeron533/DicomGrep/actions).
-2. Select a **Build** workflow run with a successful job for your platform.
-3. Download its `dicom-grep-windows` or `dicom-grep-linux` artifact.
+1. Open the Releases page and select the latest published release.
+2. Download the Windows files (`dicom-grep-gui.exe`, `dicom-grep.exe`, and
+   `metadata.json`) or the Linux archive (`dicom-grep-linux.tar.gz`).
 
 [![Github All Releases](https://img.shields.io/github/downloads/celeron533/DicomGrep/total.svg)](https://github.com/celeron533/DicomGrep/releases)
 
-You may need repository access to download an artifact. Artifacts are retained
-according to the repository's GitHub Actions retention settings.
+Each version tag's successful **Build** workflow creates a draft release with
+generated release notes. A maintainer must publish the draft before it appears
+as a public download.
 
-The Windows artifact contains `dicom-grep-gui.exe`, `dicom-grep.exe`, and
-`metadata.json`. Extract the files into a writable directory. Double-click
+The Windows release contains `dicom-grep-gui.exe`, `dicom-grep.exe`, and
+`metadata.json`. Place the files in a writable directory. Double-click
 `dicom-grep-gui.exe` to start the GUI, or open PowerShell in that directory to
 run the CLI.
 
-The Linux artifact is a tarball. Extract it into a directory:
+The Linux release is a tarball. Extract it into a directory:
 
 ```sh
 tar -xzf dicom-grep-linux.tar.gz
@@ -377,10 +378,12 @@ Regeneration is explicit, never part of the build.
   must allow GitHub Actions to create pull requests and grant the workflow the
   configured write permissions.
 - **Build** runs on pushes, pull requests, and manual dispatch for Windows and
-  Linux. Its jobs test the core and desktop backend and upload release
-  CLI and Tauri GUI binaries with the snapshot metadata. The Linux artifact is
-  a tarball to preserve executable permissions. Builds use the dictionary in
-  the checked-out commit.
+  Linux. Its jobs test the core and desktop backend and upload CLI and Tauri GUI
+  binaries with the snapshot metadata. On version tag pushes, it collects both
+  platform artifacts and creates a draft GitHub Release with generated release
+  notes; a maintainer must publish the draft. The Linux archive is a tarball to
+  preserve executable permissions. Builds use the dictionary in the
+  checked-out commit.
 
 The dictionary workflow uses the default `GITHUB_TOKEN`, so its PR does not
 automatically trigger other workflows. Manually run the build workflow on the
