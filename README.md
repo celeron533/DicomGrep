@@ -373,10 +373,13 @@ Regeneration is explicit, never part of the build.
 ### GitHub Actions
 
 - **Update DICOM dictionaries** runs weekly on Monday at 02:17 UTC or manually.
-  It creates or updates a PR only when the CSV contents or DICOM edition
-  change, retaining the previous generation time otherwise. The repository
-  must allow GitHub Actions to create pull requests and grant the workflow the
-  configured write permissions.
+  It generates data against the default branch and creates or updates a PR
+  when the CSV contents or DICOM edition differ from that branch. The
+  automation branch is reset to the generated result when it differs, so do not
+  add manual commits to it. If the generated data matches the default branch,
+  an existing automation PR is closed. The repository must allow GitHub Actions
+  to create pull requests and grant the workflow the configured write
+  permissions.
 - **Build** runs on pushes, pull requests, and manual dispatch for Windows and
   Linux. Its jobs test the core and desktop backend and upload CLI and Tauri GUI
   binaries with the snapshot metadata. On version tag pushes, it collects both

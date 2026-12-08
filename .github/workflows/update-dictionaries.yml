@@ -15,9 +15,11 @@ concurrency:
 
 jobs:
   update:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -27,9 +29,10 @@ jobs:
         run: npm run test:dictionary
       - name: Generate and compare dictionaries
         run: npm run dictionary:update -- --update-if-changed
-      - name: Create or update dictionary PR
+      - name: Reset dictionary branch and create or update PR
         uses: peter-evans/create-pull-request@v7
         with:
+          base: ${{ github.event.repository.default_branch }}
           branch: automation/update-dicom-dictionaries
           delete-branch: true
           commit-message: Update DICOM dictionaries
@@ -40,6 +43,9 @@ jobs:
             data/metadata.json
           body: |
             Automated update of the DICOM PS3.6 dictionaries and snapshot metadata.
+
+            This branch is reset when it differs from the latest generated data.
+            Do not add manual commits to it.
 
             This PR is created using GITHUB_TOKEN, so its platform build workflows
             must be started manually on the PR branch.
