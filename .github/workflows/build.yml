@@ -62,19 +62,20 @@ jobs:
           name: dicom-grep-linux
           path: ${{ runner.temp }}/dicom-grep-linux.tar.gz
           if-no-files-found: error
-      - name: Prepare Windows artifact
+      - name: Package Windows artifact
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP 'dicom-grep-windows'
           New-Item -ItemType Directory -Path $output | Out-Null
           Copy-Item -LiteralPath 'target/release/dicom-grep.exe', 'target/release/dicom-grep-gui.exe', 'data/metadata.json' -Destination $output
+          Compress-Archive -Path "$output/*" -DestinationPath "$env:RUNNER_TEMP/dicom-grep-windows.zip"
       - name: Upload Windows artifact
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: dicom-grep-windows
-          path: ${{ runner.temp }}/dicom-grep-windows/
+          path: ${{ runner.temp }}/dicom-grep-windows.zip
           if-no-files-found: error
 
   release:

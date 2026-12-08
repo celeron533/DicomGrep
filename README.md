@@ -38,8 +38,8 @@ Windows and Linux binaries are available from the
 [GitHub Releases page](https://github.com/celeron533/DicomGrep/releases):
 
 1. Open the Releases page and select the latest published release.
-2. Download the Windows files (`dicom-grep-gui.exe`, `dicom-grep.exe`, and
-   `metadata.json`) or the Linux archive (`dicom-grep-linux.tar.gz`).
+2. Download the Windows archive (`dicom-grep-windows.zip`) or the Linux archive
+   (`dicom-grep-linux.tar.gz`).
 
 [![Github All Releases](https://img.shields.io/github/downloads/celeron533/DicomGrep/total.svg)](https://github.com/celeron533/DicomGrep/releases)
 
@@ -47,8 +47,8 @@ Each version tag's successful **Build** workflow creates a draft release with
 generated release notes. A maintainer must publish the draft before it appears
 as a public download.
 
-The Windows release contains `dicom-grep-gui.exe`, `dicom-grep.exe`, and
-`metadata.json`. Place the files in a writable directory. Double-click
+The Windows archive contains `dicom-grep-gui.exe`, `dicom-grep.exe`, and
+`metadata.json`. Extract the files into a writable directory. Double-click
 `dicom-grep-gui.exe` to start the GUI, or open PowerShell in that directory to
 run the CLI.
 
