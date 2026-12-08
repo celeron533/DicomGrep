@@ -1,11 +1,13 @@
 use crate::{SearchCriteria, criteria::ValueMatcher};
 use dicom_core::{PrimitiveValue, Tag, VR, dictionary::UidDictionary, header::Header};
-use dicom_dictionary_std::{sop_class::StandardSopClassDictionary, tags};
+use dicom_dictionary_std::{sop_class::StandardSopClassDictionary, tags, uids};
 use dicom_encoding::text::{SpecificCharacterSet, TextCodec};
-use dicom_object::{InMemDicomObject, open_file};
+use dicom_object::{DicomCollectorOptions, InMemDicomObject, meta::FileMetaTable};
 use glob::{MatchOptions, Pattern};
 use rayon::prelude::*;
 use std::{
+    fs::File,
+    io::{BufReader, Read, Seek},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -112,6 +114,10 @@ pub enum SearchError {
     ThreadPool(#[from] rayon::ThreadPoolBuildError),
     #[error("could not read DICOM file: {0}")]
     FileRead(#[from] dicom_object::ReadError),
+    #[error("could not read DICOM file: {0}")]
+    FileIo(#[from] std::io::Error),
+    #[error("could not read DICOM data set: {0}")]
+    DatasetRead(#[from] dicom_object::collector::Error),
     #[error("could not decode DICOM text: {0}")]
     TextDecode(String),
     #[error("invalid Tag selector: {0}")]
@@ -382,14 +388,47 @@ fn collect_filenames(
     filenames
 }
 
+#[allow(deprecated)] // Explicit VR Big Endian is retired but still encountered in data sets.
 fn search_file(
     filename: &Path,
     criteria: &SearchCriteria,
     matcher: &ValueMatcher,
 ) -> Result<Option<ResultDicomFile>, SearchError> {
-    let object = open_file(filename)?;
-    let charset = dataset_text_charset(&object, None)?;
-    let sop_class_uid = read_string(&object, tags::SOP_CLASS_UID, charset.as_ref())?;
+    let mut reader = BufReader::new(File::open(filename)?);
+    let mut header = Vec::with_capacity(132);
+    reader.by_ref().take(132).read_to_end(&mut header)?;
+    reader.rewind()?;
+    let has_file_meta =
+        header.starts_with(b"DICM") || (header.len() >= 132 && &header[128..132] == b"DICM");
+    if has_file_meta || header.len() < 8 {
+        let object = dicom_object::from_reader(reader)?;
+        return search_dataset(filename, criteria, matcher, &object, Some(object.meta()));
+    }
+
+    let explicit = VR::from_binary([header[4], header[5]]).is_some();
+    let big_endian = explicit && header[0] == 0 && header[1] != 0;
+    let transfer_syntax = match (explicit, big_endian) {
+        (false, _) => uids::IMPLICIT_VR_LITTLE_ENDIAN,
+        (true, false) => uids::EXPLICIT_VR_LITTLE_ENDIAN,
+        (true, true) => uids::EXPLICIT_VR_BIG_ENDIAN,
+    };
+    let mut collector = DicomCollectorOptions::new()
+        .expected_ts(transfer_syntax)
+        .from_reader(reader);
+    let mut object = InMemDicomObject::new_empty();
+    collector.read_dataset_to_end(&mut object)?;
+    search_dataset(filename, criteria, matcher, &object, None)
+}
+
+fn search_dataset(
+    filename: &Path,
+    criteria: &SearchCriteria,
+    matcher: &ValueMatcher,
+    object: &InMemDicomObject,
+    meta: Option<&FileMetaTable>,
+) -> Result<Option<ResultDicomFile>, SearchError> {
+    let charset = dataset_text_charset(object, None)?;
+    let sop_class_uid = read_string(object, tags::SOP_CLASS_UID, charset.as_ref())?;
     if let Some(uid) = &sop_class_uid
         && !criteria.search_sop_class_uid.trim().is_empty()
         && uid != &criteria.search_sop_class_uid
@@ -401,21 +440,23 @@ fn search_file(
         .and_then(|uid| StandardSopClassDictionary.by_uid(uid))
         .map(|entry| entry.name.to_owned());
     let mut items = Vec::new();
-    for element in object.meta().to_element_iter() {
-        if let Some(value) = element.value().primitive() {
-            compare_primitive(
-                element.tag(),
-                element.vr(),
-                value,
-                criteria,
-                matcher,
-                charset.as_ref(),
-                None,
-                &mut items,
-            )?;
+    if let Some(meta) = meta {
+        for element in meta.to_element_iter() {
+            if let Some(value) = element.value().primitive() {
+                compare_primitive(
+                    element.tag(),
+                    element.vr(),
+                    value,
+                    criteria,
+                    matcher,
+                    charset.as_ref(),
+                    None,
+                    &mut items,
+                )?;
+            }
         }
     }
-    compare_dataset(&object, criteria, matcher, charset.as_ref(), &mut items)?;
+    compare_dataset(object, criteria, matcher, charset.as_ref(), &mut items)?;
     if items.is_empty() {
         return Ok(None);
     }
@@ -423,7 +464,7 @@ fn search_file(
         full_filename: filename.to_path_buf(),
         sop_class_name,
         sop_class_uid,
-        patient_name: read_string(&object, tags::PATIENT_NAME, charset.as_ref())?
+        patient_name: read_string(object, tags::PATIENT_NAME, charset.as_ref())?
             .unwrap_or_default(),
         items,
     }))

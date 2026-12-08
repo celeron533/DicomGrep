@@ -478,6 +478,12 @@ framework is required.
   cover explicit/implicit little endian, explicit big endian, deflated
   explicit little endian, and UTF-8 text; exhaustive fo-dicom parity is not
   claimed.
+- Files without Part 10 file meta information can be searched as raw data
+  sets. Their transfer syntax is inferred from the first element: implicit VR
+  little endian or explicit VR (little endian by default, big endian when
+  the first group indicates it). Without a transfer syntax UID this inference
+  can be ambiguous, and deflated data sets cannot be detected. File meta
+  Tags are not available for these files.
 - Safe parallel collection replaces the original shared mutable filename
   list. Results are not guaranteed to be sorted.
 
