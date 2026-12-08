@@ -2,7 +2,13 @@ name: Build
 
 on:
   push:
+    paths-ignore:
+      - '**/*.md'
+      - 'README_images/**'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'README_images/**'
   workflow_dispatch:
 
 permissions:
