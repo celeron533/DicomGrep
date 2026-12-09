@@ -344,6 +344,49 @@ function sort(column: keyof FileRow) {
   resultPage.value = 0;
 }
 
+function revealTableRow(table: HTMLTableElement, row: HTMLTableRowElement) {
+  const scroller = table.closest<HTMLElement>(".table-scroll, .lookup-scroll");
+  if (!scroller) return;
+
+  const bounds = scroller.getBoundingClientRect();
+  const viewportTop = bounds.top + scroller.clientTop;
+  const viewportBottom = viewportTop + scroller.clientHeight;
+  const firstHeaderCell = table.tHead?.rows[0]?.cells[0];
+  const visibleTop = Math.max(viewportTop, firstHeaderCell?.getBoundingClientRect().bottom ?? viewportTop);
+  const rowBounds = row.getBoundingClientRect();
+  if (rowBounds.top < visibleTop) scroller.scrollTop -= visibleTop - rowBounds.top;
+  else if (rowBounds.bottom > viewportBottom) scroller.scrollTop += rowBounds.bottom - viewportBottom;
+}
+
+function navigateTableRows(event: KeyboardEvent) {
+  const direction = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+  if (!direction) return;
+
+  const table = event.currentTarget;
+  if (!(table instanceof HTMLTableElement)) return;
+  const tableRows = Array.from(table.tBodies).flatMap(body => Array.from(body.rows));
+  if (!tableRows.length) {
+    event.preventDefault();
+    return;
+  }
+
+  const target = event.target;
+  const currentRow = target instanceof Element ? target.closest("tr") : null;
+  const currentIndex = currentRow instanceof HTMLTableRowElement && currentRow.closest("table") === table
+    ? tableRows.indexOf(currentRow) : -1;
+  const nextIndex = currentIndex < 0
+    ? (direction > 0 ? 0 : tableRows.length - 1)
+    : Math.max(0, Math.min(currentIndex + direction, tableRows.length - 1));
+  event.preventDefault();
+  if (nextIndex !== currentIndex) {
+    const nextRow = tableRows[nextIndex];
+    nextRow?.focus({ preventScroll: true });
+    if (nextRow) revealTableRow(table, nextRow);
+    const file = table.classList.contains("files-table") ? visibleRows.value[nextIndex] : undefined;
+    if (file) void selectFile(file);
+  }
+}
+
 async function selectFile(row: FileRow) {
   selected.value = row;
   details.value = [];
@@ -631,7 +674,7 @@ onBeforeUnmount(() => {
           <div class="table-scroll">
             <h3 id="files-heading">{{ t("matchingFiles") }} ({{ state.matches }})</h3>
             <div v-if="rows.length > 200" class="pagination"><button :disabled="resultPage === 0" @click="resultPage--">{{ t("previous") }}</button> {{ resultPage + 1 }} / {{ Math.ceil(rows.length / 200) }} <button :disabled="(resultPage + 1) * 200 >= rows.length" @click="resultPage++">{{ t("next") }}</button></div>
-            <table v-resizable-columns="columnLabels" class="files-table">
+            <table v-resizable-columns="columnLabels" class="files-table" @keydown="navigateTableRows">
               <thead><tr><th v-for="column in ([['filename','filename'],['patient','patient'],['sop_name','sopClass'],['matches','matches'],['sop_uid','sopUid'],['directory','locatedIn']] as const)" :key="column[0]"><button class="sort-button" @click="sort(column[0])">{{ t(column[1]) }}{{ sortKey === column[0] ? (descending ? ' ↓' : ' ↑') : '' }}</button></th></tr></thead>
               <tbody><tr v-for="row in visibleRows" :key="row.id" :class="{ selected: selected?.id === row.id }" tabindex="0" @click="selectFile(row)" @keydown.enter="selectFile(row)" @contextmenu.prevent.stop="showContext($event, row)">
                 <td :title="row.filename">{{ row.filename }}</td><td :title="row.patient">{{ row.patient }}</td><td :title="row.sop_name">{{ row.sop_name }}</td><td>{{ row.matches }}</td><td>{{ row.sop_uid }}</td><td :title="row.directory">{{ row.directory }}</td>
@@ -649,8 +692,8 @@ onBeforeUnmount(() => {
         <section class="result-pane tags-pane" aria-labelledby="tags-heading"><div class="table-scroll">
           <h3 id="tags-heading">{{ t("matchedTags") }}</h3>
           <p v-if="detailsLoading">{{ t("loadingDetails") }}</p><p v-else-if="!selected">{{ t("selectFile") }}</p>
-          <table v-else v-resizable-columns="columnLabels" class="tags-table"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("name") }}</th><th>{{ t("value") }}</th><th>{{ t("details") }}</th></tr></thead>
-            <tbody><tr v-for="(item, index) in details" :key="index"><td class="mono">{{ item.tag }}</td><td>{{ item.name === "Unknown Tag" ? t("unknownTag") : item.name }}</td><td :title="item.value">{{ item.value }}</td><td><button @click="inspected = item; openDialog('details')">{{ t("inspect") }}</button></td></tr></tbody>
+          <table v-else v-resizable-columns="columnLabels" class="tags-table" @keydown="navigateTableRows"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("name") }}</th><th>{{ t("value") }}</th><th>{{ t("details") }}</th></tr></thead>
+            <tbody><tr v-for="(item, index) in details" :key="index" tabindex="0"><td class="mono">{{ item.tag }}</td><td>{{ item.name === "Unknown Tag" ? t("unknownTag") : item.name }}</td><td :title="item.value">{{ item.value }}</td><td><button @click="inspected = item; openDialog('details')">{{ t("inspect") }}</button></td></tr></tbody>
           </table>
         </div></section>
       </section>
@@ -675,8 +718,8 @@ onBeforeUnmount(() => {
         <div class="dialog-heading"><h2>{{ t(activeDialog === "tag" ? "tagDictionaryTitle" : "sopDictionaryTitle") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div>
         <label class="filter-field">{{ t("filter") }} <input v-model="lookupFilter"></label>
         <div class="entry-count">{{ lookupCount }} {{ t(activeDialog === "tag" ? "tags" : "uids") }}</div>
-        <div class="lookup-scroll"><table v-if="activeDialog === 'tag'" v-resizable-columns="columnLabels" class="lookup-table"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("privateCreator") }}</th><th>{{ t("name") }}</th><th>{{ t("keyword") }}</th><th>VR</th><th>VM</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredTags" :key="JSON.stringify([entry.Tag, entry.PrivateCreator ?? null])" @dblclick="chooseTag(entry)"><td><button @click="chooseTag(entry)">{{ entry.Tag }}</button></td><td>{{ entry.PrivateCreator ?? "" }}</td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Keyword }}</td><td>{{ entry.VR }}</td><td>{{ entry.VM }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
-          <table v-else v-resizable-columns="columnLabels" class="lookup-table"><thead><tr><th>UID</th><th>{{ t("name") }}</th><th>{{ t("type") }}</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredUids" :key="entry.UID" @dblclick="chooseUid(entry)"><td><button @click="chooseUid(entry)">{{ entry.UID }}</button></td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Type }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
+        <div class="lookup-scroll"><table v-if="activeDialog === 'tag'" v-resizable-columns="columnLabels" class="lookup-table" @keydown="navigateTableRows"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("privateCreator") }}</th><th>{{ t("name") }}</th><th>{{ t("keyword") }}</th><th>VR</th><th>VM</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredTags" :key="JSON.stringify([entry.Tag, entry.PrivateCreator ?? null])" tabindex="0" @dblclick="chooseTag(entry)"><td><button @click="chooseTag(entry)">{{ entry.Tag }}</button></td><td>{{ entry.PrivateCreator ?? "" }}</td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Keyword }}</td><td>{{ entry.VR }}</td><td>{{ entry.VM }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
+          <table v-else v-resizable-columns="columnLabels" class="lookup-table" @keydown="navigateTableRows"><thead><tr><th>UID</th><th>{{ t("name") }}</th><th>{{ t("type") }}</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredUids" :key="entry.UID" tabindex="0" @dblclick="chooseUid(entry)"><td><button @click="chooseUid(entry)">{{ entry.UID }}</button></td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Type }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
         </div>
       </template>
       <template v-else-if="activeDialog === 'details' && inspected">

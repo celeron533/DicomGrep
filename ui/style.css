@@ -133,6 +133,8 @@ th { position: sticky; top: 0; z-index: 1; background: var(--surface-muted); pad
 .column-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .files-table tbody tr:not(.selected):hover { background: var(--control-hover); }
 tbody tr.selected { color: var(--selected-text); background: var(--selected); }
+tbody tr:focus { color: var(--selected-text); background: var(--selected); }
+tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .files-table { min-width: 900px; }
 .files-table th:nth-child(1) { width: 200px; }
 .files-table th:nth-child(2) { width: 120px; }
