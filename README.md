@@ -1,93 +1,84 @@
 # DicomGrep
 
-DicomGrep searches local DICOM files for metadata values. The same Rust search
-core powers a desktop GUI, a command-line application, and a Rust library.
-Search by DICOM Tag, value, SOP Class UID, or a combination of these criteria.
-The application does not upload files.
+## Contents
 
-## Features
+- [DicomGrep](#dicomgrep)
+  - [Contents](#contents)
+  - [Introduction](#introduction)
+  - [Quick Start](#quick-start)
+    - [Download and Run](#download-and-run)
+    - [Your First Search](#your-first-search)
+  - [Advanced Usage](#advanced-usage)
+    - [Desktop GUI](#desktop-gui)
+    - [Linux GUI Prerequisites](#linux-gui-prerequisites)
+    - [Command Line](#command-line)
+    - [Dictionary Lookup](#dictionary-lookup)
+    - [Custom Tag Dictionaries](#custom-tag-dictionaries)
+    - [Old C# Versions](#old-c-versions)
+  - [Developer Guide](#developer-guide)
+    - [Build and Test](#build-and-test)
+    - [CLI Development](#cli-development)
+    - [Desktop GUI Development](#desktop-gui-development)
+    - [Updating the Project Version](#updating-the-project-version)
+    - [Regenerating Dictionary Data](#regenerating-dictionary-data)
+    - [GitHub Actions](#github-actions)
+    - [Library Usage](#library-usage)
+    - [Behavior Preserved](#behavior-preserved)
+    - [Explicit Compatibility Limits](#explicit-compatibility-limits)
+    - [Source Mapping](#source-mapping)
 
-1. 🔎 Search DICOM by specific SOP Class, DICOM Tag and/or Tag value.
-2. When searching the Tag value, you can use also use Wildcard or Regex.
-3. Retain 10 search criteria. 📚
-4. Multi-thread search (depend on logic CPU numbers)
-5. Simple file operations 📄 (open directory, open file, etc.)
+## Introduction
+
+DicomGrep searches local DICOM files for metadata values without uploading
+files. Search by DICOM Tag, value, SOP Class UID, or a combination of these
+criteria.
+
+- Use the desktop GUI to search and inspect matching files and Tags, or the CLI
+  for scripted searches and dictionary listings.
+- Match values as normal text, wildcards, or regular expressions.
+- Search in parallel, keep the 10 most recent distinct searches, and open
+  matching files or their folders.
+- Use standard and custom DICOM Tag dictionaries.
 
 ![Main Window](./README_images/01_SearchResult.png "Main Window")
-![DICOM Tag Lookup](./README_images/02_Dictionary.png "DICOM Tag Lookup")
-![Tag Value Details](./README_images/03_TagDetails.png "Tag Value Details")
-![About](./README_images/04_About.png "About")
 
 The original C# project is retired. DicomGrep has been rewritten in Rust with
-AI, bringing cross-platform support and better performance.
+AI, bringing cross-platform support and better performance. The GUI, CLI, and
+Rust library share the same search core.
 
 This is a personal project inspired by the author's day-to-day use, so updates
 may be infrequent and unexpected bugs may occur. Pull requests are welcome.
 
-## 1. Project Overview
+## Quick Start
 
-The GUI is intended for interactive searches and reviewing matching files and
-Tags. The CLI is useful for scripted searches and dictionary listings. Both
-applications support standard and custom DICOM Tag dictionaries.
+### Download and Run
 
-## 2. User Guide
+1. Open the [Releases page](https://github.com/celeron533/DicomGrep/releases)
+   and download the archive for your system from the latest published release
+   (`dicom-grep-windows.zip` or `dicom-grep-linux.tar.gz`).
+2. Extract the archive into a writable directory, keeping the included files
+   together. It contains the GUI, the CLI, and `metadata.json`.
+3. Start `dicom-grep-gui` (`dicom-grep-gui.exe` on Windows) from a graphical
+   desktop session.
 
-### Download
-
-Windows and Linux binaries are available from the
-[GitHub Releases page](https://github.com/celeron533/DicomGrep/releases):
-
-1. Open the Releases page and select the latest published release.
-2. Download the Windows archive (`dicom-grep-windows.zip`) or the Linux archive
-   (`dicom-grep-linux.tar.gz`).
+The applications create dictionary templates beside the executables, and the
+GUI saves its settings there. Linux requires extra GUI libraries; see
+[Linux GUI Prerequisites](#linux-gui-prerequisites). On Windows, install the
+WebView2 Runtime if it is not already present.
 
 [![Github All Releases](https://img.shields.io/github/downloads/celeron533/DicomGrep/total.svg)](https://github.com/celeron533/DicomGrep/releases)
 
-Each version tag's successful **Build** workflow creates a draft release with
-generated release notes. A maintainer must publish the draft before it appears
-as a public download.
+### Your First Search
 
-The Windows archive contains `dicom-grep-gui.exe`, `dicom-grep.exe`, and
-`metadata.json`. Extract the files into a writable directory. Double-click
-`dicom-grep-gui.exe` to start the GUI, or open PowerShell in that directory to
-run the CLI.
+1. In **Search path**, choose a folder containing DICOM files.
+2. Enter `(0010,0010)` in **DICOM Tag** and `Smith` in **DICOM Tag value**
+   to search Patient Name values containing `Smith`.
+3. Select **Search**, then select a matching file to inspect its matched Tags.
 
-The Linux release is a tarball. Extract it into a directory:
+By default, the search matches `*.dcm` files and ignores case. See
+[Desktop GUI](#desktop-gui) for more options.
 
-```sh
-tar -xzf dicom-grep-linux.tar.gz
-```
-
-It contains `dicom-grep-gui`, `dicom-grep`, and `metadata.json`. Run the GUI
-from a graphical desktop session, or use the CLI from a terminal:
-
-```sh
-./dicom-grep-gui
-./dicom-grep --help
-```
-
-Keep the executables in a writable directory: the applications create
-dictionary templates beside themselves on first normal startup, and the GUI
-saves its settings there.
-
-### Linux GUI prerequisites
-
-The CLI does not need a graphical desktop or the GUI libraries. The Linux GUI
-requires a graphical desktop session and `WebKitGTK 4.1`, `GTK 3`, `Ayatana
-AppIndicator`, and `librsvg` runtime libraries. On **Debian/Ubuntu** systems where
-these package names are available, install them with:
-
-```sh
-sudo apt update
-sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2
-```
-
-Package names and availability vary across Linux distributions and releases.
-The Linux GUI binary is built in CI; GUI runtime behavior has not yet been
-verified on Linux.
-
-On Windows, the GUI uses WebView2. Install the WebView2 Runtime if it is not
-already present on your system.
+## Advanced Usage
 
 ### Desktop GUI
 
@@ -121,7 +112,7 @@ The native File menu provides text export and Exit. Export is available after a
 search finishes with matches. A dialog shows the number of files processed and
 allows cancellation; cancellation waits for the current file and discards the
 temporary export without replacing an existing destination. About is available
-from Help (or the application menu on macOS).
+from Help.
 
 The View menu includes language, theme, and font-size choices. Language follows
 the system by default; English and Simplified Chinese are available. Manual
@@ -134,6 +125,33 @@ session. Settings from the former user-directory location are not migrated
 automatically. The executable directory must be writable to save settings.
 Dictionary entries and diagnostic details from underlying libraries remain in
 their original language.
+
+![DICOM Tag Lookup](./README_images/02_Dictionary.png "DICOM Tag Lookup")
+![Tag Value Details](./README_images/03_TagDetails.png "Tag Value Details")
+![About](./README_images/04_About.png "About")
+
+### Linux GUI Prerequisites
+
+To extract the Linux archive and start the GUI from a graphical desktop session:
+
+```sh
+tar -xzf dicom-grep-linux.tar.gz
+./dicom-grep-gui
+```
+
+The CLI does not need a graphical desktop or the GUI libraries. The Linux GUI
+requires a graphical desktop session and `WebKitGTK 4.1`, `GTK 3`, `Ayatana
+AppIndicator`, and `librsvg` runtime libraries. On **Debian/Ubuntu** systems where
+these package names are available, install them with:
+
+```sh
+sudo apt update
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2
+```
+
+Package names and availability vary across Linux distributions and releases.
+The Linux GUI binary is built in CI; GUI runtime behavior has not yet been
+verified on Linux.
 
 ### Command Line
 
@@ -191,8 +209,6 @@ cancellation and prints partial results after in-progress files finish.
 Exit codes: `0` for successful search (including zero matches), lookup, help,
 or version; `1` for invalid directories/expressions or file/directory read
 errors; `2` for invalid CLI arguments; `130` for cancellation.
-
-## 3. Advanced Usage
 
 ### Dictionary Lookup
 
@@ -263,7 +279,7 @@ decoding**. In particular, an implicit-VR private element may still be decoded
 as `UN` and searched with the existing ASCII fallback; the supplied VR does not
 convert binary values or enable private sequence decoding.
 
-## 4. Old C# versions
+### Old C# Versions
 
 Download binary:
 
@@ -273,7 +289,7 @@ Source code branch:
 
 <https://github.com/celeron533/DicomGrep/tree/Retired_CSharp>
 
-## 5. Developer Guide
+## Developer Guide
 
 ### Build and Test
 
