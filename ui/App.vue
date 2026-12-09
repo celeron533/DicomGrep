@@ -88,6 +88,7 @@ const resultPage = ref(0);
 const sortKey = ref<keyof FileRow | null>(null);
 const descending = ref(false);
 const state = reactive({ generation: 0, working: false, total: 0, searched: 0, matches: 0, current: "", status: "Ready", issues: [] as string[] });
+const cancelRequested = ref(false);
 const searchProgress = computed(() => {
   if (state.total === 0) return { matched: 0, unmatched: 0 };
   return {
@@ -155,6 +156,7 @@ const memoryText = computed(() => memory.value === null
   ? `${t("memoryUnavailable")}${memoryError.value === null ? "" : `: ${String(memoryError.value)}`}`
   : `${(memory.value / 1048576).toFixed(1)} MB`);
 const statusText = computed(() => {
+  if (cancelRequested.value && state.working) return t("cancelling");
   const statuses: Record<string, MessageKey> = {
     Ready: "ready", Searching: "searching", "Search complete": "searchComplete",
     "Search cancelled": "searchCancelled", "Search failed": "searchFailed",
@@ -441,6 +443,7 @@ async function refreshSearch() {
     }
     Object.assign(state, { working: snapshot.working, total: snapshot.total, searched: snapshot.searched,
       matches: snapshot.matches, current: snapshot.current, status: snapshot.status, issues: snapshot.issues });
+    if (!snapshot.working) cancelRequested.value = false;
     rows.value.push(...snapshot.results);
     if (!selected.value && rows.value.length) void selectFile(rows.value[0]!);
     await updateExportMenu(!state.working && state.matches > 0 && !exportSession.value);
@@ -453,6 +456,7 @@ async function refreshSearch() {
 
 async function startSearch(inResults: boolean) {
   if (launching.value || exportSession.value) return;
+  cancelRequested.value = false;
   launching.value = true;
   error.value = null;
   try {
@@ -462,9 +466,21 @@ async function startSearch(inResults: boolean) {
   } catch (cause) { showError("errorStartSearch", cause); }
   finally { launching.value = false; }
 }
+function searchFromCriteria(event: KeyboardEvent) {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement) || target.type !== "text") return;
+  event.preventDefault();
+  if (launching.value || state.working || !isTauri()) return;
+  void startSearch(false);
+}
 async function cancelSearch() {
+  if (!state.working || cancelRequested.value) return;
+  cancelRequested.value = true;
   try { await invoke("cancel_search"); }
-  catch (cause) { showError("errorCancelSearch", cause); }
+  catch (cause) {
+    cancelRequested.value = false;
+    showError("errorCancelSearch", cause);
+  }
 }
 async function chooseFolder() {
   try {
@@ -649,7 +665,7 @@ onBeforeUnmount(() => {
   <div class="app">
     <div v-if="error" class="error" role="alert">{{ errorText }} <button :aria-label="t('close')" @click="error = null">×</button></div>
     <main ref="workspace" class="workspace">
-      <aside id="search-criteria" class="criteria" :style="{ width: `${displayedCriteriaWidth}px` }">
+      <aside id="search-criteria" class="criteria" :style="{ width: `${displayedCriteriaWidth}px` }" @keydown.enter="searchFromCriteria">
         <h2>{{ t("searchCriteria") }}</h2>
         <label for="search-path">{{ t("searchPath") }}</label>
         <div class="field-with-button"><input id="search-path" v-model="form.search_path"><button :title="t('chooseFolder')" :aria-label="t('chooseFolder')" @click="chooseFolder">...</button></div>
@@ -664,7 +680,7 @@ onBeforeUnmount(() => {
         <div class="button-row">
           <button :disabled="launching || state.working || !isTauri()" @click="startSearch(false)">{{ t("search") }}</button>
           <button :disabled="launching || state.working || !state.matches" @click="startSearch(true)">{{ t("searchInResults") }}</button>
-          <button :disabled="!state.working" @click="cancelSearch">{{ t("cancel") }}</button>
+          <button :disabled="!state.working || cancelRequested" @click="cancelSearch">{{ t("cancel") }}</button>
         </div>
         <label class="check"><input v-model="form.case_sensitive" type="checkbox"> {{ t("caseSensitive") }}</label>
         <label class="check"><input v-model="form.whole_word" type="checkbox"> {{ t("wholeValue") }}</label>

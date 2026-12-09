@@ -27,7 +27,7 @@ export const en = {
   aboutTitle: "About DicomGrep", version: "Version {version}", description: "Cross-platform DICOM metadata search",
   license: "Project license: MS-PL", projectHomepage: "Project homepage", yes: "Yes", no: "No",
   resizeColumn: "Resize {name} column", pixels: "{count} pixels",
-  ready: "Ready", searching: "Searching", searchComplete: "Search complete",
+  ready: "Ready", searching: "Searching", cancelling: "Cancelling", searchComplete: "Search complete",
   searchCancelled: "Search cancelled", searchFailed: "Search failed",
   exportedTo: "Exported results to {path}", copiedName: "Copied file name", copiedPath: "Copied full path",
   exportProgress: "Exporting results", exportProgressCount: "{completed} of {total} files processed",

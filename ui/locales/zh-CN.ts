@@ -29,7 +29,7 @@ export const zhCN: Record<MessageKey, string> = {
   aboutTitle: "关于 DicomGrep", version: "版本 {version}", description: "跨平台 DICOM 元数据搜索",
   license: "项目许可证：MS-PL", projectHomepage: "项目主页", yes: "是", no: "否",
   resizeColumn: "调整{name}列宽", pixels: "{count} 像素",
-  ready: "就绪", searching: "正在搜索", searchComplete: "搜索完成",
+  ready: "就绪", searching: "正在搜索", cancelling: "正在取消", searchComplete: "搜索完成",
   searchCancelled: "搜索已取消", searchFailed: "搜索失败",
   exportedTo: "结果已导出至 {path}", copiedName: "已复制文件名", copiedPath: "已复制完整路径",
   exportProgress: "正在导出结果", exportProgressCount: "已处理 {completed} / {total} 个文件",
