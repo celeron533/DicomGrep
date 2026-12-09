@@ -9,6 +9,7 @@
     "version:sync": "node scripts/sync-version.mjs",
     "version:check": "node scripts/sync-version.mjs --check",
     "test:version": "node --test tests/sync-version.test.mjs",
+    "test:release-version": "node --test tests/release-version.test.mjs",
     "dictionary:update": "node scripts/update-dictionaries.mjs",
     "test:dictionary": "node --test tests/update-dictionaries.test.mjs",
     "tauri": "tauri"

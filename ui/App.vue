@@ -6,6 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref, computed, watch } from "vue";
 import { resolveLocale, translate, type LanguagePreference } from "./i18n";
 import type { MessageKey } from "./locales/en";
+import { compareVersions } from "./releaseVersion.mjs";
 import RecentSearches from "./RecentSearches.vue";
 import { vResizableColumns } from "./resizableColumns";
 
@@ -25,6 +26,8 @@ type Snapshot = { generation: number; working: boolean; total: number; searched:
 type ExportProgress = { phase: "started"; total: number } | { phase: "processing"; completed: number; total: number } | { phase: "saving"; total: number };
 type ExportResult = { status: "saved"; path: string } | { status: "cancelled" | "dismissed" };
 type ExportSession = { id: string; phase: "choosing" | "processing" | "saving"; completed: number; total: number; cancelling: boolean; cancelError: unknown | null; cancelOnStart: boolean };
+type UpdateStatus = "idle" | "checking" | "current" | "available" | "error";
+type UpdateError = { key: "errorUpdateNetwork" | "errorUpdateTimeout" | "errorUpdateHttp" | "errorUpdateNoRelease" | "errorUpdateResponse"; status?: number };
 
 function defaultSettings(): Settings {
   return {
@@ -51,6 +54,13 @@ const dialog = ref<HTMLDialogElement | null>(null);
 const appVersion = ref("");
 const projectHomepage = ref("");
 const homepageError = ref<string | null>(null);
+const updateStatus = ref<UpdateStatus>("idle");
+const latestReleaseTag = ref("");
+const latestReleaseVersion = ref("");
+const updateError = ref<UpdateError | null>(null);
+const releaseOpenError = ref<string | null>(null);
+let updateRequest = 0;
+let updateController: AbortController | null = null;
 const exportDialog = ref<HTMLDialogElement | null>(null);
 const exportSession = ref<ExportSession | null>(null);
 let exportTask: Promise<boolean> | null = null;
@@ -318,6 +328,14 @@ async function openDialog(kind: DialogKind) {
   if (exportSession.value || closing) return;
   if (kind === "about") {
     homepageError.value = null;
+    updateController?.abort();
+    updateController = null;
+    updateRequest++;
+    updateStatus.value = "idle";
+    latestReleaseTag.value = "";
+    latestReleaseVersion.value = "";
+    updateError.value = null;
+    releaseOpenError.value = null;
     try { appVersion.value = await getVersion(); }
     catch (cause) { showError("errorLoadVersion", cause); return; }
     try { projectHomepage.value = await invoke<string>("project_homepage"); }
@@ -339,6 +357,12 @@ async function openDialog(kind: DialogKind) {
 function closeDialog() { dialog.value?.close(); }
 function dialogClosed() {
   if (!dialog.value?.open) {
+    if (activeDialog.value === "about") {
+      updateRequest++;
+      updateController?.abort();
+      updateController = null;
+      if (updateStatus.value === "checking") updateStatus.value = "idle";
+    }
     activeDialog.value = null;
     interpretationRequest++;
     interpretationLoading.value = false;
@@ -349,6 +373,84 @@ async function openProjectHomepage() {
   homepageError.value = null;
   try { await invoke("open_project_homepage"); }
   catch (cause) { homepageError.value = String(cause); }
+}
+
+async function checkForUpdates() {
+  if (updateStatus.value === "checking") return;
+  updateController?.abort();
+  const controller = new AbortController();
+  updateController = controller;
+  const request = ++updateRequest;
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  updateStatus.value = "checking";
+  latestReleaseTag.value = "";
+  latestReleaseVersion.value = "";
+  updateError.value = null;
+  releaseOpenError.value = null;
+
+  try {
+    const response = await fetch(
+      "https://api.github.com/repos/celeron533/DicomGrep/releases/latest",
+      { headers: { Accept: "application/vnd.github+json" }, signal: controller.signal },
+    );
+    if (request !== updateRequest) return;
+    if (response.status === 404) {
+      updateStatus.value = "error";
+      updateError.value = { key: "errorUpdateNoRelease" };
+      return;
+    }
+    if (!response.ok) {
+      updateStatus.value = "error";
+      updateError.value = { key: "errorUpdateHttp", status: response.status };
+      return;
+    }
+
+    let payload: unknown;
+    try { payload = await response.json(); }
+    catch {
+      if (request !== updateRequest) return;
+      updateStatus.value = "error";
+      updateError.value = { key: controller.signal.aborted ? "errorUpdateTimeout" : "errorUpdateResponse" };
+      return;
+    }
+    if (request !== updateRequest) return;
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+      updateStatus.value = "error";
+      updateError.value = { key: "errorUpdateResponse" };
+      return;
+    }
+    const release = payload as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
+    if (typeof release.tag_name !== "string" || release.tag_name.includes("-")
+      || release.draft !== false || release.prerelease !== false) {
+      updateStatus.value = "error";
+      updateError.value = { key: "errorUpdateResponse" };
+      return;
+    }
+    let comparison: number;
+    try { comparison = compareVersions(release.tag_name, appVersion.value); }
+    catch {
+      updateStatus.value = "error";
+      updateError.value = { key: "errorUpdateResponse" };
+      return;
+    }
+    latestReleaseTag.value = release.tag_name;
+    latestReleaseVersion.value = release.tag_name.startsWith("v") ? release.tag_name.slice(1) : release.tag_name;
+    updateStatus.value = comparison > 0 ? "available" : "current";
+  } catch {
+    if (request === updateRequest) {
+      updateStatus.value = "error";
+      updateError.value = { key: controller.signal.aborted ? "errorUpdateTimeout" : "errorUpdateNetwork" };
+    }
+  } finally {
+    window.clearTimeout(timeout);
+    if (request === updateRequest) updateController = null;
+  }
+}
+
+async function openLatestRelease() {
+  releaseOpenError.value = null;
+  try { await invoke("open_release_page", { tag: latestReleaseTag.value }); }
+  catch (cause) { releaseOpenError.value = String(cause); }
 }
 
 function chooseTag(entry: TagEntry) {
@@ -707,6 +809,8 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   disposed = true;
+  updateRequest++;
+  updateController?.abort();
   window.removeEventListener("languagechange", updateSystemLanguage);
   resizeObserver?.disconnect();
   window.clearTimeout(pollTimer); window.clearTimeout(memoryTimer); window.clearTimeout(saveTimer);
@@ -817,7 +921,21 @@ onBeforeUnmount(() => {
         <label for="interpret-vr">{{ t("interpretAs") }}</label><select id="interpret-vr" v-model="interpretationVr" @change="changeInterpretation"><option v-for="vr in standardVrs" :key="vr" :value="vr">{{ vr }}</option></select>
         <label for="display-value">{{ t("displayValue") }}</label><textarea id="display-value" :value="displayValue" readonly></textarea><p v-if="interpretationLoading">{{ t("loadingValue") }}</p><p v-if="interpretationError" role="alert">{{ t("errorInterpretValue") }}: {{ interpretationError }}</p><div>{{ t("valueBuffer", { count: inspected.buffer.length }) }}</div><pre class="buffer">{{ bufferText }}</pre>
       </template>
-      <template v-else-if="activeDialog === 'about'"><div class="dialog-heading"><h2>{{ t("aboutTitle") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div><h2>DicomGrep</h2><p>{{ t("version", { version: appVersion }) }}</p><p>{{ t("description") }}</p><p>{{ t("license") }}</p><p class="project-homepage">{{ t("projectHomepage") }}: <a :href="projectHomepage" @click.prevent="openProjectHomepage">{{ projectHomepage }}</a></p><p v-if="homepageError !== null" role="alert">{{ t("errorProjectHomepage") }}: {{ homepageError }}</p></template>
+      <template v-else-if="activeDialog === 'about'">
+        <div class="dialog-heading"><h2>{{ t("aboutTitle") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div>
+        <h2>DicomGrep</h2><p>{{ t("version", { version: appVersion }) }}</p><p>{{ t("description") }}</p><p>{{ t("license") }}</p>
+        <p class="project-homepage">{{ t("projectHomepage") }}: <a :href="projectHomepage" @click.prevent="openProjectHomepage">{{ projectHomepage }}</a></p>
+        <p v-if="homepageError !== null" role="alert">{{ t("errorProjectHomepage") }}: {{ homepageError }}</p>
+        <p v-if="updateStatus === 'checking'">{{ t("checkingUpdates") }}</p>
+        <p v-else-if="updateStatus === 'current'">{{ t("upToDate", { version: latestReleaseVersion }) }}</p>
+        <p v-else-if="updateStatus === 'available'">{{ t("updateAvailable", { version: latestReleaseVersion }) }}</p>
+        <p v-if="updateError" role="alert">{{ t(updateError.key, updateError.status === undefined ? undefined : { status: updateError.status }) }}</p>
+        <p v-if="releaseOpenError !== null" role="alert">{{ t("errorOpenRelease") }}: {{ releaseOpenError }}</p>
+        <div class="update-actions">
+          <button :disabled="updateStatus === 'checking'" @click="checkForUpdates">{{ t("checkForUpdates") }}</button>
+          <button v-if="updateStatus === 'available'" @click="openLatestRelease">{{ t("viewRelease") }}</button>
+        </div>
+      </template>
     </dialog>
     <dialog ref="exportDialog" aria-labelledby="export-progress-title" @cancel.prevent="cancelExport">
       <template v-if="exportSession">

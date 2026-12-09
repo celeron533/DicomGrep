@@ -112,7 +112,9 @@ The native File menu provides text export and Exit. Export is available after a
 search finishes with matches. A dialog shows the number of files processed and
 allows cancellation; cancellation waits for the current file and discards the
 temporary export without replacing an existing destination. About is available
-from Help.
+from Help. Its **Check for updates** button checks the latest stable GitHub
+Release and offers a link when a newer version is available; it does not
+download or install updates.
 
 The View menu includes language, theme, and font-size choices. Language follows
 the system by default; English and Simplified Chinese are available. Manual

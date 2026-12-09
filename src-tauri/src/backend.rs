@@ -957,6 +957,50 @@ pub fn open_project_homepage() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn open_release_page(tag: String) -> Result<(), String> {
+    if !is_valid_release_tag(&tag) {
+        return Err("Invalid GitHub release tag".into());
+    }
+    let url = format!("https://github.com/celeron533/DicomGrep/releases/tag/{tag}");
+    open::that(url).map_err(|e| format!("Could not open GitHub release: {e}"))
+}
+
+fn is_valid_release_tag(tag: &str) -> bool {
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    let (core, prerelease) = version
+        .split_once('-')
+        .map_or((version, None), |(core, prerelease)| {
+            (core, Some(prerelease))
+        });
+    let mut components = core.split('.');
+    let valid_core = (0..3).all(|_| {
+        components.next().is_some_and(|component| {
+            !component.is_empty()
+                && component.bytes().all(|byte| byte.is_ascii_digit())
+                && !(component.len() > 1 && component.starts_with('0'))
+        })
+    }) && components.next().is_none();
+    if !valid_core {
+        return false;
+    }
+    let Some(prerelease) = prerelease else {
+        return true;
+    };
+    if prerelease.is_empty() {
+        return false;
+    }
+    prerelease.split('.').all(|identifier| {
+        !identifier.is_empty()
+            && identifier
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !(identifier.len() > 1
+                && identifier.bytes().all(|byte| byte.is_ascii_digit())
+                && identifier.starts_with('0'))
+    })
+}
+
+#[tauri::command]
 pub fn file_action(
     app: tauri::AppHandle,
     state: State<'_, Backend>,
@@ -1241,6 +1285,16 @@ mod tests {
         assert_eq!(decoded.history[1].private_creator, "ACME");
         let legacy: Settings = toml::from_str("tag = '(0010,0010)'").unwrap();
         assert!(legacy.private_creator.is_empty());
+    }
+
+    #[test]
+    fn release_tag_validation_rejects_non_version_paths() {
+        assert!(is_valid_release_tag("v2.0.1"));
+        assert!(is_valid_release_tag("v2.1.0-rc.1"));
+        assert!(!is_valid_release_tag("../latest"));
+        assert!(!is_valid_release_tag("https://example.com/v2.0.1"));
+        assert!(!is_valid_release_tag("v2.0"));
+        assert!(!is_valid_release_tag("v2.0.1-rc.01"));
     }
 
     #[test]

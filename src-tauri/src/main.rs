@@ -302,6 +302,7 @@ fn main() {
             backend::cancel_export,
             backend::project_homepage,
             backend::open_project_homepage,
+            backend::open_release_page,
             backend::file_action,
             backend::sample_memory,
             backend::exit_app,

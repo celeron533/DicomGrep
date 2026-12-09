@@ -170,6 +170,7 @@ dialog::backdrop { background: #0007; }
 .lookup-dialog[open] { display: flex; flex-direction: column; }
 .dialog-heading { display: flex; align-items: start; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
 .dialog-heading button { margin-bottom: 6px; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .filter-field { display: flex; align-items: center; gap: 8px; }
 .filter-field input { flex: 1; }
 .entry-count { margin: 10px 0; }
