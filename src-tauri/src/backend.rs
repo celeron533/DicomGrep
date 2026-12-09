@@ -575,6 +575,7 @@ pub struct Item {
     name: String,
     keyword: String,
     vr: String,
+    detected_vr: String,
     vm: String,
     retired: bool,
     private: bool,
@@ -680,11 +681,17 @@ fn describe_item(item: ResultDicomItem, dictionary: &Dictionary) -> Item {
         name: entry.map_or("Unknown Tag", |e| &e.name).into(),
         keyword: entry.map_or("", |e| &e.keyword).into(),
         vr: entry.map_or("", |e| &e.vr).into(),
+        detected_vr: item.detected_vr.to_string().to_owned(),
         vm: entry.map_or("", |e| &e.vm).into(),
         retired: entry.is_some_and(|e| e.retired),
         private: item.tag.group() % 2 == 1,
         private_creator: item.private_creator,
     }
+}
+
+#[tauri::command]
+pub fn reinterpret_value(buffer: Vec<u8>, vr: String) -> Result<String, String> {
+    dicom_grep_core::reinterpret_value(&buffer, &vr)
 }
 
 #[tauri::command]
@@ -1203,6 +1210,7 @@ mod tests {
             tag: Tag(0x0011, 0x1501),
             value_string: "value".into(),
             buffer: Vec::new(),
+            detected_vr: dicom_grep_core::VR::LO,
             private_creator: Some(creator.into()),
         };
         assert_eq!(

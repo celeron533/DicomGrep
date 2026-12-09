@@ -8,9 +8,10 @@ mod search;
 pub const PROJECT_HOMEPAGE: &str = env!("CARGO_PKG_REPOSITORY");
 
 pub use criteria::{MatchPattern, PrivateTag, SearchCriteria};
-pub use dicom_core::Tag;
+pub use dicom_core::{Tag, VR};
 pub use dictionary::{Dictionary, DictionaryLoad, TagEntry};
 pub use search::{
     CancellationToken, CompleteReason, ResultDicomFile, ResultDicomItem, SearchError, SearchEvent,
     SearchIssue, SearchProgressEvent, SearchReport, SearchService, SearchSummary,
+    reinterpret_value,
 };

@@ -276,8 +276,10 @@ search. Each nested dataset resolves its own creator blocks independently.
 
 These dictionaries affect lookup and displayed metadata, **not DICOM
 decoding**. In particular, an implicit-VR private element may still be decoded
-as `UN` and searched with the existing ASCII fallback; the supplied VR does not
-convert binary values or enable private sequence decoding.
+as `UN` and searched with the existing ASCII fallback. In the GUI details
+window, users can temporarily reinterpret a displayed primitive value as any
+standard DICOM VR; this changes only its display, not file decoding or search
+results. Invalid byte lengths and sequence values cannot be reinterpreted.
 
 ### Old C# Versions
 

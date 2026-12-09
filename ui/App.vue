@@ -18,7 +18,7 @@ type Settings = History & {
   pattern: string; search_threads: number; history: History[]; theme: ThemePreference; language: LanguagePreference; font_size: FontSize;
 };
 type FileRow = { id: number; filename: string; directory: string; full_path: string; patient: string; sop_name: string; sop_uid: string; matches: number };
-type Item = { tag: string; value: string; buffer: number[]; name: string; keyword: string; vr: string; vm: string; retired: boolean; private: boolean; private_creator: string | null };
+type Item = { tag: string; value: string; buffer: number[]; name: string; keyword: string; vr: string; detected_vr: string; vm: string; retired: boolean; private: boolean; private_creator: string | null };
 type TagEntry = { Tag: string; Name: string; Keyword: string; VR: string; VM: string; IsRetired: boolean; PrivateCreator?: string | null };
 type UidEntry = { UID: string; Name: string; Keyword: string; Type: string; IsRetired: boolean };
 type Snapshot = { generation: number; working: boolean; total: number; searched: number; matches: number; current: string; status: string; issues: string[]; results: FileRow[] };
@@ -79,6 +79,10 @@ const rows = ref<FileRow[]>([]);
 const selected = ref<FileRow | null>(null);
 const details = ref<Item[]>([]);
 const inspected = ref<Item | null>(null);
+const interpretationVr = ref("");
+const interpretationValue = ref<string | null>(null);
+const interpretationError = ref<string | null>(null);
+const interpretationLoading = ref(false);
 const detailsLoading = ref(false);
 const tagEntries = ref<TagEntry[]>([]);
 const uidEntries = ref<UidEntry[]>([]);
@@ -114,6 +118,7 @@ let languageReady = false;
 let fontSizeQueue = Promise.resolve();
 let fontSizeReady = false;
 let detailRequest = 0;
+let interpretationRequest = 0;
 let exportEnabled = false;
 let exportMenuQueue = Promise.resolve();
 let closing = false;
@@ -150,6 +155,17 @@ const bufferText = computed(() => {
   for (let i = 0; i < buffer.length; i += 16) lines.push(buffer.slice(i, i + 16).map(byte => byte.toString(16).padStart(2, "0").toUpperCase()).join(" "));
   return lines.join("\n");
 });
+const displayValue = computed(() => {
+  const item = inspected.value;
+  if (!item) return "";
+  if (interpretationVr.value === item.detected_vr) return item.value;
+  return interpretationValue.value ?? "";
+});
+const standardVrs = [
+  "AE", "AS", "AT", "CS", "DA", "DS", "DT", "FL", "FD", "IS", "LO", "LT",
+  "OB", "OD", "OF", "OL", "OV", "OW", "PN", "SH", "SL", "SQ", "SS", "ST",
+  "SV", "TM", "UC", "UI", "UL", "UN", "UR", "US", "UT", "UV",
+] as const;
 const errorText = computed(() => error.value
   ? `${t(error.value.key)}${error.value.cause === undefined ? "" : `: ${String(error.value.cause)}`}` : "");
 const memoryText = computed(() => memory.value === null
@@ -321,7 +337,13 @@ async function openDialog(kind: DialogKind) {
 }
 
 function closeDialog() { dialog.value?.close(); }
-function dialogClosed() { if (!dialog.value?.open) activeDialog.value = null; }
+function dialogClosed() {
+  if (!dialog.value?.open) {
+    activeDialog.value = null;
+    interpretationRequest++;
+    interpretationLoading.value = false;
+  }
+}
 
 async function openProjectHomepage() {
   homepageError.value = null;
@@ -411,6 +433,37 @@ async function selectFile(row: FileRow) {
     if (request === detailRequest) showError("errorInspect", cause);
   } finally {
     if (request === detailRequest) detailsLoading.value = false;
+  }
+}
+
+function inspectItem(item: Item) {
+  inspected.value = item;
+  interpretationVr.value = item.detected_vr;
+  interpretationValue.value = null;
+  interpretationError.value = null;
+  interpretationLoading.value = false;
+  interpretationRequest++;
+  openDialog("details");
+}
+
+async function changeInterpretation() {
+  const item = inspected.value;
+  const vr = interpretationVr.value;
+  const request = ++interpretationRequest;
+  interpretationValue.value = null;
+  interpretationError.value = null;
+  if (!item || vr === item.detected_vr) {
+    interpretationLoading.value = false;
+    return;
+  }
+  interpretationLoading.value = true;
+  try {
+    const value = await invoke<string>("reinterpret_value", { buffer: item.buffer, vr });
+    if (request === interpretationRequest) interpretationValue.value = value;
+  } catch (cause) {
+    if (request === interpretationRequest) interpretationError.value = String(cause);
+  } finally {
+    if (request === interpretationRequest) interpretationLoading.value = false;
   }
 }
 
@@ -729,7 +782,7 @@ onBeforeUnmount(() => {
           <h3 id="tags-heading">{{ t("matchedTags") }}</h3>
           <p v-if="detailsLoading">{{ t("loadingDetails") }}</p><p v-else-if="!selected">{{ t("selectFile") }}</p>
           <table v-else v-resizable-columns="columnLabels" class="tags-table" @keydown="navigateTableRows"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("name") }}</th><th>{{ t("value") }}</th><th>{{ t("details") }}</th></tr></thead>
-            <tbody><tr v-for="(item, index) in details" :key="index" tabindex="0"><td class="mono">{{ item.tag }}</td><td>{{ item.name === "Unknown Tag" ? t("unknownTag") : item.name }}</td><td :title="item.value">{{ item.value }}</td><td><button @click="inspected = item; openDialog('details')">{{ t("inspect") }}</button></td></tr></tbody>
+            <tbody><tr v-for="(item, index) in details" :key="index" tabindex="0"><td class="mono">{{ item.tag }}</td><td>{{ item.name === "Unknown Tag" ? t("unknownTag") : item.name }}</td><td :title="item.value">{{ item.value }}</td><td><button @click="inspectItem(item)">{{ t("inspect") }}</button></td></tr></tbody>
           </table>
         </div></section>
       </section>
@@ -760,8 +813,9 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="activeDialog === 'details' && inspected">
         <div class="dialog-heading"><h2>{{ t("tagDetails") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div>
-        <div class="details-metadata"><div class="mono">{{ t("tag") }}: {{ inspected.tag }}</div><div>{{ t("name") }}: {{ inspected.name === "Unknown Tag" ? t("unknownTag") : inspected.name }}</div><div v-if="inspected.private_creator">{{ t("privateCreator") }}: {{ inspected.private_creator }}</div><div>{{ t("keyword") }}: {{ inspected.keyword }}</div><div>VR: {{ inspected.vr }} &nbsp; VM: {{ inspected.vm }}</div><div>{{ t("retired") }}: {{ t(inspected.retired ? "yes" : "no") }} &nbsp; {{ t("private") }}: {{ t(inspected.private ? "yes" : "no") }}</div></div>
-        <label for="display-value">{{ t("displayValue") }}</label><textarea id="display-value" :value="inspected.value" readonly></textarea><div>{{ t("valueBuffer", { count: inspected.buffer.length }) }}</div><pre class="buffer">{{ bufferText }}</pre>
+        <div class="details-metadata"><div class="mono">{{ t("tag") }}: {{ inspected.tag }}</div><div>{{ t("name") }}: {{ inspected.name === "Unknown Tag" ? t("unknownTag") : inspected.name }}</div><div v-if="inspected.private_creator">{{ t("privateCreator") }}: {{ inspected.private_creator }}</div><div>{{ t("keyword") }}: {{ inspected.keyword }}</div><div>{{ t("detectedVR") }}: {{ inspected.detected_vr }} &nbsp; {{ t("dictionaryVR") }}: {{ inspected.vr || "—" }} &nbsp; VM: {{ inspected.vm }}</div><div>{{ t("retired") }}: {{ t(inspected.retired ? "yes" : "no") }} &nbsp; {{ t("private") }}: {{ t(inspected.private ? "yes" : "no") }}</div></div>
+        <label for="interpret-vr">{{ t("interpretAs") }}</label><select id="interpret-vr" v-model="interpretationVr" @change="changeInterpretation"><option v-for="vr in standardVrs" :key="vr" :value="vr">{{ vr }}</option></select>
+        <label for="display-value">{{ t("displayValue") }}</label><textarea id="display-value" :value="displayValue" readonly></textarea><p v-if="interpretationLoading">{{ t("loadingValue") }}</p><p v-if="interpretationError" role="alert">{{ t("errorInterpretValue") }}: {{ interpretationError }}</p><div>{{ t("valueBuffer", { count: inspected.buffer.length }) }}</div><pre class="buffer">{{ bufferText }}</pre>
       </template>
       <template v-else-if="activeDialog === 'about'"><div class="dialog-heading"><h2>{{ t("aboutTitle") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div><h2>DicomGrep</h2><p>{{ t("version", { version: appVersion }) }}</p><p>{{ t("description") }}</p><p>{{ t("license") }}</p><p class="project-homepage">{{ t("projectHomepage") }}: <a :href="projectHomepage" @click.prevent="openProjectHomepage">{{ projectHomepage }}</a></p><p v-if="homepageError !== null" role="alert">{{ t("errorProjectHomepage") }}: {{ homepageError }}</p></template>
     </dialog>

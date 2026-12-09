@@ -293,6 +293,7 @@ fn main() {
             backend::cancel_search,
             backend::search_snapshot,
             backend::inspect_result,
+            backend::reinterpret_value,
             backend::tag_dictionary,
             backend::dictionary_warnings,
             backend::uid_dictionary,
