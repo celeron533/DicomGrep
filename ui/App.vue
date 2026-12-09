@@ -131,6 +131,7 @@ const sortedRows = computed(() => {
 });
 const recentSearchLabels = computed(() => form.history.map(entry =>
   `${entry.search_path} | ${entry.tag}${entry.private_creator ? ` (${entry.private_creator})` : ""} | ${entry.value}`));
+const resultPageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / 200)));
 const visibleRows = computed(() => sortedRows.value.slice(resultPage.value * 200, (resultPage.value + 1) * 200));
 const filteredTags = computed(() => {
   const filter = lookupFilter.value.toLowerCase();
@@ -342,6 +343,15 @@ function sort(column: keyof FileRow) {
   if (sortKey.value === column) descending.value = !descending.value;
   else { sortKey.value = column; descending.value = false; }
   resultPage.value = 0;
+}
+
+function goToResultPage(event: Event) {
+  const input = event.currentTarget;
+  if (!(input instanceof HTMLInputElement)) return;
+  const requestedPage = Number(input.value);
+  const page = Number.isFinite(requestedPage) ? Math.trunc(requestedPage) : 1;
+  resultPage.value = Math.max(0, Math.min(page, resultPageCount.value) - 1);
+  input.value = String(resultPage.value + 1);
 }
 
 function revealTableRow(table: HTMLTableElement, row: HTMLTableRowElement) {
@@ -671,9 +681,19 @@ onBeforeUnmount(() => {
       <section ref="results" class="results" :aria-label="t('results')">
         <section id="matching-files" class="result-pane files-pane" aria-labelledby="files-heading"
                  :style="{ height: resultsHeight ? `${displayedFilesHeight}px` : 'calc(50% - 4px)' }">
+            <div class="files-heading">
+              <h3 id="files-heading">{{ t("matchingFiles") }} ({{ state.matches }})</h3>
+              <div v-if="rows.length > 200" class="pagination">
+                <button :aria-label="t('firstPage')" :disabled="resultPage === 0" @click="resultPage = 0">|&lt;</button>
+                <button :aria-label="t('previous')" :disabled="resultPage === 0" @click="resultPage--">&lt;</button>
+                <input class="page-number" type="number" min="1" :max="resultPageCount" :value="resultPage + 1"
+                       :aria-label="t('pageNumber')" @change="goToResultPage" @keydown.enter="goToResultPage">
+                <span>/ {{ resultPageCount }}</span>
+                <button :aria-label="t('next')" :disabled="resultPage + 1 >= resultPageCount" @click="resultPage++">&gt;</button>
+                <button :aria-label="t('lastPage')" :disabled="resultPage + 1 >= resultPageCount" @click="resultPage = resultPageCount - 1">&gt;|</button>
+              </div>
+            </div>
           <div class="table-scroll">
-            <h3 id="files-heading">{{ t("matchingFiles") }} ({{ state.matches }})</h3>
-            <div v-if="rows.length > 200" class="pagination"><button :disabled="resultPage === 0" @click="resultPage--">{{ t("previous") }}</button> {{ resultPage + 1 }} / {{ Math.ceil(rows.length / 200) }} <button :disabled="(resultPage + 1) * 200 >= rows.length" @click="resultPage++">{{ t("next") }}</button></div>
             <table v-resizable-columns="columnLabels" class="files-table" @keydown="navigateTableRows">
               <thead><tr><th v-for="column in ([['filename','filename'],['patient','patient'],['sop_name','sopClass'],['matches','matches'],['sop_uid','sopUid'],['directory','locatedIn']] as const)" :key="column[0]"><button class="sort-button" @click="sort(column[0])">{{ t(column[1]) }}{{ sortKey === column[0] ? (descending ? ' ↓' : ' ↑') : '' }}</button></th></tr></thead>
               <tbody><tr v-for="row in visibleRows" :key="row.id" :class="{ selected: selected?.id === row.id }" tabindex="0" @click="selectFile(row)" @keydown.enter="selectFile(row)" @contextmenu.prevent.stop="showContext($event, row)">
