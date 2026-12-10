@@ -247,6 +247,11 @@ pub struct SearchService {
 }
 
 impl SearchService {
+    /// Returns the paths retained for the next search-in-results operation.
+    pub fn matched_filenames(&self) -> &[PathBuf] {
+        &self.match_filenames
+    }
+
     pub fn inspect_file(
         criteria: &SearchCriteria,
         filename: &Path,

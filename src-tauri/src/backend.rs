@@ -431,7 +431,13 @@ fn start_search_impl(
     if search.working {
         return Err("A search is already running".into());
     }
-    if in_results && search.paths.is_empty() {
+    if in_results
+        && (search.results.is_empty()
+            || search
+                .service
+                .as_ref()
+                .is_none_or(|service| service.matched_filenames().is_empty()))
+    {
         return Err("There are no results to search".into());
     }
     let mut service = search.service.take().unwrap_or_default();
@@ -504,6 +510,7 @@ fn start_search_impl(
         match shared.lock() {
             Ok(mut search) => {
                 search.service = Some(service);
+                search.paths.clear();
                 search.working = false;
                 search.cancellation = None;
                 match outcome {
@@ -638,11 +645,19 @@ fn result_target(
     if search.generation != generation {
         return Err("Search results have changed".into());
     }
-    let path = search
-        .paths
-        .get(id)
-        .ok_or("Result no longer exists")?
-        .clone();
+    if id >= search.results.len() {
+        return Err("Result no longer exists".into());
+    }
+    let path = if search.working {
+        search.paths.get(id)
+    } else {
+        search
+            .service
+            .as_ref()
+            .and_then(|service| service.matched_filenames().get(id))
+    }
+    .ok_or("Result no longer exists")?
+    .clone();
     let criteria = search
         .criteria
         .clone()
@@ -740,11 +755,17 @@ async fn export_results_impl(
 ) -> Result<ExportResult, String> {
     let (paths, criteria) = {
         let search = lock(&state.search)?;
-        if search.working || search.paths.is_empty() {
+        if search.working || search.results.is_empty() {
             return Err("No completed results to export".into());
         }
+        let paths = search
+            .service
+            .as_ref()
+            .ok_or("Search results are unavailable")?
+            .matched_filenames()
+            .to_vec();
         (
-            search.paths.clone(),
+            paths,
             search
                 .criteria
                 .clone()
@@ -1322,13 +1343,17 @@ mod tests {
             assert_eq!(search.searched, 3);
             assert_eq!(search.issues.len(), 1);
             assert_eq!(search.results[0].patient, "Smith^John");
+            assert!(search.paths.is_empty());
+            let service = search.service.as_ref().unwrap();
+            assert_eq!(service.matched_filenames().len(), search.results.len());
             (
                 search.generation,
                 search.criteria.clone().unwrap(),
-                search.paths.clone(),
+                service.matched_filenames().to_vec(),
             )
         };
         assert!(result_target(&backend, generation + 1, 0).is_err());
+        assert_eq!(result_target(&backend, generation, 0).unwrap().0, paths[0]);
         let export = dir.path().join("result.txt");
         let control = Mutex::new(ExportControl::default());
         export_to(&export, &criteria, &paths, &control, |_| Ok(()), || Ok(())).unwrap();
