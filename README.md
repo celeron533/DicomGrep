@@ -516,6 +516,10 @@ framework is required.
 
 - `src/criteria.rs`: C# `SearchCriteria`, `MatchPatternEnum`, `CompareString`.
 - `src/search.rs`: C# `SearchService`, result entities, cancellation, and events.
+- `src/search/reader.rs`: DICOM file reading and transfer-syntax detection.
+- `src/search/dataset.rs`: recursive dataset and value matching.
+- `src/search/charset.rs`: DICOM character-set handling and text decoding.
+- `src/search/value.rs`: primitive value reinterpretation.
 - `src/main.rs`: C# CLI search arguments and command dispatch.
 - `src-tauri/`: independent Tauri desktop executable and configuration.
 - `ui/`: Vue desktop interface.
