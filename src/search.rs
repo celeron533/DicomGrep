@@ -10,8 +10,9 @@ use std::{
     io::{BufReader, Read, Seek},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
 };
 use thiserror::Error;
@@ -293,42 +294,28 @@ impl SearchService {
             collect_filenames(criteria, &pattern, cancellation, &mut issues)
         };
         notify(SearchEvent::FileListCompleted(&filenames));
-        let progress = Mutex::new((0_usize, 0_usize));
-        let outcomes: Vec<_> = pool.install(|| {
-            filenames
-                .par_iter()
-                .filter_map(|filename| {
-                    if cancellation.is_cancelled() {
-                        return None;
-                    }
-                    notify(SearchEvent::LoadDicomFile(filename));
-                    let (result, issue) = match search_file(filename, criteria, &matcher) {
-                        Ok(result) => (result, None),
-                        Err(error) => (
-                            None,
-                            Some(SearchIssue {
-                                path: filename.clone(),
-                                message: error.to_string(),
-                            }),
-                        ),
-                    };
-                    let mut counts = progress.lock().expect("search progress lock poisoned");
-                    counts.0 += 1;
-                    counts.1 += usize::from(result.is_some());
-                    notify(SearchEvent::FileCompleted {
-                        filename,
-                        result: result.as_ref(),
-                        issue: issue.as_ref(),
-                        searched_file_count: counts.0,
-                        match_file_count: counts.1,
-                    });
-                    Some((result, issue))
-                })
-                .collect()
-        });
-        let searched_file_count = outcomes.len();
+        let mut outcomes = Vec::new();
+        let (searched_file_count, _) = process_files(
+            &pool,
+            &filenames,
+            criteria,
+            &matcher,
+            cancellation,
+            |filename| notify(SearchEvent::LoadDicomFile(filename)),
+            |index, filename, result, issue, searched_file_count, match_file_count| {
+                notify(SearchEvent::FileCompleted {
+                    filename,
+                    result: result.as_ref(),
+                    issue: issue.as_ref(),
+                    searched_file_count,
+                    match_file_count,
+                });
+                outcomes.push((index, result, issue));
+            },
+        );
+        outcomes.sort_unstable_by_key(|(index, _, _)| *index);
         let mut matches = Vec::new();
-        for (result, issue) in outcomes {
+        for (_, result, issue) in outcomes {
             if let Some(result) = result {
                 matches.push(result);
             }
@@ -380,45 +367,31 @@ impl SearchService {
         };
         notify(SearchProgressEvent::FileListCompleted(&filenames));
 
-        let progress = Mutex::new((0_usize, 0_usize, Vec::new(), Vec::new()));
-        pool.install(|| {
-            filenames.par_iter().for_each(|filename| {
-                if cancellation.is_cancelled() {
-                    return;
-                }
-                notify(SearchProgressEvent::LoadDicomFile(filename));
-                let (result, issue) = match search_file(filename, criteria, &matcher) {
-                    Ok(result) => (result, None),
-                    Err(error) => (
-                        None,
-                        Some(SearchIssue {
-                            path: filename.clone(),
-                            message: error.to_string(),
-                        }),
-                    ),
-                };
-                let mut state = progress.lock().expect("search progress lock poisoned");
-                state.0 += 1;
+        let mut match_filenames = Vec::new();
+        let mut file_issues = Vec::new();
+        let (searched_file_count, match_file_count) = process_files(
+            &pool,
+            &filenames,
+            criteria,
+            &matcher,
+            cancellation,
+            |filename| notify(SearchProgressEvent::LoadDicomFile(filename)),
+            |_, filename, result, issue, searched_file_count, match_file_count| {
                 if result.is_some() {
-                    state.1 += 1;
-                    state.2.push(filename.clone());
-                }
-                if let Some(issue) = &issue {
-                    state.3.push(issue.clone());
+                    match_filenames.push(filename.to_path_buf());
                 }
                 notify(SearchProgressEvent::FileCompleted {
                     filename,
                     result: result.as_ref(),
                     issue: issue.as_ref(),
-                    searched_file_count: state.0,
-                    match_file_count: state.1,
+                    searched_file_count,
+                    match_file_count,
                 });
-            });
-        });
-
-        let (searched_file_count, match_file_count, match_filenames, file_issues) = progress
-            .into_inner()
-            .expect("search progress lock poisoned");
+                if let Some(issue) = issue {
+                    file_issues.push(issue);
+                }
+            },
+        );
         self.match_filenames = match_filenames;
         issues.extend(file_issues);
         Ok(SearchSummary {
@@ -433,6 +406,105 @@ impl SearchService {
             },
         })
     }
+}
+
+struct FileCompletion<'a> {
+    index: usize,
+    filename: &'a Path,
+    result: Option<ResultDicomFile>,
+    issue: Option<SearchIssue>,
+    acknowledgement: Option<mpsc::SyncSender<()>>,
+}
+
+fn process_files(
+    pool: &rayon::ThreadPool,
+    filenames: &[PathBuf],
+    criteria: &SearchCriteria,
+    matcher: &ValueMatcher,
+    cancellation: &CancellationToken,
+    notify_load: impl Fn(&Path) + Sync,
+    mut notify_complete: impl FnMut(
+        usize,
+        &Path,
+        Option<ResultDicomFile>,
+        Option<SearchIssue>,
+        usize,
+        usize,
+    ) + Send,
+) -> (usize, usize) {
+    if filenames.is_empty() {
+        return (0, 0);
+    }
+    let threads = pool.current_num_threads();
+    let (sender, receiver) = mpsc::sync_channel(threads);
+    std::thread::scope(move |scope| {
+        let dispatcher = scope.spawn(move || {
+            let mut searched = 0;
+            let mut matched = 0;
+            for FileCompletion {
+                index,
+                filename,
+                result,
+                issue,
+                acknowledgement,
+            } in receiver
+            {
+                searched += 1;
+                matched += usize::from(result.is_some());
+                notify_complete(index, filename, result, issue, searched, matched);
+                if let Some(acknowledgement) = acknowledgement {
+                    acknowledgement
+                        .send(())
+                        .expect("search worker stopped waiting for completion");
+                }
+            }
+            (searched, matched)
+        });
+        pool.install(|| {
+            filenames
+                .par_iter()
+                .enumerate()
+                .for_each(|(index, filename)| {
+                    if cancellation.is_cancelled() {
+                        return;
+                    }
+                    notify_load(filename);
+                    let (result, issue) = match search_file(filename, criteria, matcher) {
+                        Ok(result) => (result, None),
+                        Err(error) => (
+                            None,
+                            Some(SearchIssue {
+                                path: filename.clone(),
+                                message: error.to_string(),
+                            }),
+                        ),
+                    };
+                    // Preserve cancellation from a completion callback in single-thread searches.
+                    let (acknowledgement, wait) = if threads == 1 {
+                        let (sender, receiver) = mpsc::sync_channel(0);
+                        (Some(sender), Some(receiver))
+                    } else {
+                        (None, None)
+                    };
+                    sender
+                        .send(FileCompletion {
+                            index,
+                            filename,
+                            result,
+                            issue,
+                            acknowledgement,
+                        })
+                        .expect("search completion dispatcher stopped");
+                    if let Some(wait) = wait {
+                        wait.recv().expect("search completion dispatcher stopped");
+                    }
+                });
+        });
+        drop(sender);
+        dispatcher
+            .join()
+            .expect("search completion dispatcher panicked")
+    })
 }
 
 fn validate_tag_selector(criteria: &SearchCriteria) -> Result<(), SearchError> {

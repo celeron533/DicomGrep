@@ -448,7 +448,10 @@ matches for a subsequent search within results.
 `search_with_events` accepts an `Fn(SearchEvent) + Sync` callback for file
 lists, file loads, per-file completion counts, and the final report. Load
 callbacks can run concurrently on worker threads; completion callbacks are
-serialized. Keep callbacks short and nonblocking. Results and errors are
+serialized on a separate dispatcher thread. Completed files wait in a bounded
+queue, so slow callbacks eventually apply backpressure. In parallel searches,
+files already in progress or queued when cancellation is requested may still
+complete. Keep callbacks short and nonblocking. Results and errors are
 borrowed during callbacks; clone them when needed beyond the callback. No UI
 framework is required.
 

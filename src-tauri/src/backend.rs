@@ -189,17 +189,15 @@ fn flush_search_update_batch(
     batch: &Mutex<SearchUpdateBatch>,
     generation: u64,
 ) {
-    let update = {
-        let mut batch = match batch.lock() {
-            Ok(batch) => batch,
-            Err(error) => {
-                eprintln!("Search update batch lock failed: {error}");
-                return;
-            }
-        };
-        batch.take()
+    // Keep batches in delivery order so result IDs stay aligned with search paths.
+    let mut batch = match batch.lock() {
+        Ok(batch) => batch,
+        Err(error) => {
+            eprintln!("Search update batch lock failed: {error}");
+            return;
+        }
     };
-    let Some((searched, current, matches)) = update else {
+    let Some((searched, current, matches)) = batch.take() else {
         return;
     };
     let Ok(mut search) = shared.lock() else {
@@ -1379,6 +1377,37 @@ mod tests {
         fs::write(&export, "preserved").unwrap();
         assert!(export_to(&export, &criteria, &paths, &control, |_| Ok(()), || Ok(())).is_err());
         assert_eq!(fs::read_to_string(export).unwrap(), "preserved");
+    }
+
+    #[test]
+    fn parallel_search_keeps_result_ids_aligned_with_retained_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..64 {
+            write_dicom(&dir.path().join(format!("{i}.dcm")), "Smith^John");
+        }
+        let backend = Backend::default();
+        let mut settings = Settings {
+            search_path: dir.path().to_string_lossy().into(),
+            file_types: "*.dcm".into(),
+            search_threads: 4,
+            ..Default::default()
+        };
+        start_search_impl(&backend, &mut settings, false).unwrap();
+        wait_for_search(&backend);
+        let search = lock(&backend.search).unwrap();
+        let paths = search.service.as_ref().unwrap().matched_filenames();
+        assert_eq!(search.results.len(), 64);
+        assert_eq!(paths.len(), search.results.len());
+        for (row, path) in search.results.iter().zip(paths) {
+            assert_eq!(row.full_path, path.to_string_lossy());
+        }
+        let generation = search.generation;
+        drop(search);
+        for id in 0..64 {
+            let (path, _) = result_target(&backend, generation, id).unwrap();
+            let search = lock(&backend.search).unwrap();
+            assert_eq!(search.results[id].full_path, path.to_string_lossy());
+        }
     }
 
     #[test]

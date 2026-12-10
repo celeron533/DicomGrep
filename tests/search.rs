@@ -5,7 +5,11 @@ use dicom_grep_core::{
     SearchProgressEvent, SearchService, reinterpret_value,
 };
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::{Condvar, Mutex},
+    time::Duration,
+};
 
 fn write_dicom(path: &Path, patient: &str) {
     write_object(
@@ -791,6 +795,79 @@ fn invalid_file_does_not_abort_search_and_events_report_progress() {
 }
 
 #[test]
+fn slow_completion_callback_does_not_block_parallel_file_processing() {
+    let directory = tempfile::tempdir().unwrap();
+    for index in 0..6 {
+        write_dicom(&directory.path().join(format!("{index}.dcm")), "Parallel");
+    }
+    let criteria = SearchCriteria {
+        search_path: directory.path().into(),
+        search_threads: 2,
+        ..Default::default()
+    };
+
+    for streaming in [false, true] {
+        let loads = (Mutex::new(0), Condvar::new());
+        let completed = Mutex::new(Vec::new());
+        let timed_out = Mutex::new(false);
+        let on_load = || {
+            let mut count = loads.0.lock().unwrap();
+            *count += 1;
+            loads.1.notify_all();
+        };
+        let on_complete = |searched, matched| {
+            if searched == 1 {
+                let count = loads.0.lock().unwrap();
+                let (count, _) = loads
+                    .1
+                    .wait_timeout_while(count, Duration::from_secs(5), |count| *count < 3)
+                    .unwrap();
+                *timed_out.lock().unwrap() = *count < 3;
+            }
+            completed.lock().unwrap().push((searched, matched));
+        };
+        let mut service = SearchService::default();
+        if streaming {
+            let summary = service
+                .search_streaming_with_events(&criteria, &CancellationToken::default(), |event| {
+                    match event {
+                        SearchProgressEvent::LoadDicomFile(_) => on_load(),
+                        SearchProgressEvent::FileCompleted {
+                            searched_file_count,
+                            match_file_count,
+                            ..
+                        } => on_complete(searched_file_count, match_file_count),
+                        _ => {}
+                    }
+                })
+                .unwrap();
+            assert_eq!(summary.match_file_count, 6);
+        } else {
+            let report =
+                service
+                    .search_with_events(&criteria, &CancellationToken::default(), |event| {
+                        match event {
+                            SearchEvent::LoadDicomFile(_) => on_load(),
+                            SearchEvent::FileCompleted {
+                                searched_file_count,
+                                match_file_count,
+                                ..
+                            } => on_complete(searched_file_count, match_file_count),
+                            _ => {}
+                        }
+                    })
+                    .unwrap();
+            assert_eq!(report.matches.len(), 6);
+        }
+        assert!(!*timed_out.lock().unwrap(), "streaming={streaming}");
+        assert_eq!(
+            *completed.lock().unwrap(),
+            (1..=6).map(|count| (count, count)).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn cancellation_before_search_or_after_first_file_returns_partial_report() {
     let directory = tempfile::tempdir().unwrap();
     for index in 0..4 {
@@ -821,6 +898,63 @@ fn cancellation_before_search_or_after_first_file_returns_partial_report() {
     assert_eq!(report.total_file_count, 4);
     assert_eq!(report.searched_file_count, 1);
     assert_eq!(report.matches.len(), 1);
+}
+
+#[test]
+fn parallel_callback_cancellation_retains_partial_matches_for_narrowing() {
+    let directory = tempfile::tempdir().unwrap();
+    for index in 0..16 {
+        write_dicom(&directory.path().join(format!("{index}.dcm")), "Cancel");
+    }
+    let mut criteria = SearchCriteria {
+        search_path: directory.path().into(),
+        search_threads: 2,
+        ..Default::default()
+    };
+
+    for streaming in [false, true] {
+        let token = CancellationToken::default();
+        let mut service = SearchService::default();
+        let (reason, searched, matches) = if streaming {
+            let summary = service
+                .search_streaming_with_events(&criteria, &token, |event| {
+                    if matches!(event, SearchProgressEvent::FileCompleted { .. }) {
+                        token.cancel();
+                    }
+                })
+                .unwrap();
+            (
+                summary.reason,
+                summary.searched_file_count,
+                summary.match_file_count,
+            )
+        } else {
+            let report = service
+                .search_with_events(&criteria, &token, |event| {
+                    if matches!(event, SearchEvent::FileCompleted { .. }) {
+                        token.cancel();
+                    }
+                })
+                .unwrap();
+            (
+                report.reason,
+                report.searched_file_count,
+                report.matches.len(),
+            )
+        };
+        assert_eq!(reason, CompleteReason::UserCancelled);
+        assert!(searched > 0 && searched < 16);
+        assert_eq!(searched, matches);
+        assert_eq!(service.matched_filenames().len(), matches);
+
+        criteria.search_in_results = true;
+        let narrowed = service
+            .search(&criteria, &CancellationToken::default())
+            .unwrap();
+        assert_eq!(narrowed.total_file_count, matches);
+        assert_eq!(narrowed.matches.len(), matches);
+        criteria.search_in_results = false;
+    }
 }
 
 #[test]
