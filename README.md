@@ -443,7 +443,9 @@ let narrowed = service.search(&criteria, &CancellationToken::default())?;
 from another thread to stop scanning or prevent additional files from starting.
 An in-progress file read/match is allowed to finish, as in the C# implementation.
 Use a fresh token for each new search. A cancelled search retains its partial
-matches for a subsequent search within results.
+matches for a subsequent search within results. A `SearchService` reuses its
+worker pool across searches until the effective thread count changes or the
+service is dropped.
 
 `search_with_events` accepts an `Fn(SearchEvent) + Sync` callback for file
 lists, file loads, per-file completion counts, and the final report. Load

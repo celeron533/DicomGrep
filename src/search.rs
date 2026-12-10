@@ -245,9 +245,65 @@ struct TextCharsetContext {
 #[derive(Debug, Default)]
 pub struct SearchService {
     match_filenames: Vec<PathBuf>,
+    pool: Option<SearchPool>,
+}
+
+#[derive(Debug)]
+struct SearchPool {
+    threads: usize,
+    pool: rayon::ThreadPool,
+}
+
+struct PreparedSearch<'a> {
+    pool: &'a rayon::ThreadPool,
+    matcher: ValueMatcher,
+    filenames: Vec<PathBuf>,
+    issues: Vec<SearchIssue>,
 }
 
 impl SearchService {
+    fn prepare_search(
+        &mut self,
+        criteria: &SearchCriteria,
+        cancellation: &CancellationToken,
+    ) -> Result<PreparedSearch<'_>, SearchError> {
+        validate_tag_selector(criteria)?;
+        let matcher = ValueMatcher::new(criteria)?;
+        let pattern = Pattern::new(&criteria.file_types)?;
+        let threads = if criteria.search_threads == 0 {
+            std::thread::available_parallelism().map_or(1, usize::from)
+        } else {
+            criteria.search_threads
+        };
+        if self
+            .pool
+            .as_ref()
+            .is_none_or(|pool| pool.threads != threads)
+        {
+            self.pool = None;
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()?;
+            self.pool = Some(SearchPool { threads, pool });
+        }
+        let mut issues = Vec::new();
+        let filenames = if criteria.search_in_results {
+            self.match_filenames.clone()
+        } else {
+            collect_filenames(criteria, &pattern, cancellation, &mut issues)
+        };
+        Ok(PreparedSearch {
+            pool: &self
+                .pool
+                .as_ref()
+                .expect("search pool was initialized")
+                .pool,
+            matcher,
+            filenames,
+            issues,
+        })
+    }
+
     /// Returns the paths retained for the next search-in-results operation.
     pub fn matched_filenames(&self) -> &[PathBuf] {
         &self.match_filenames
@@ -276,27 +332,16 @@ impl SearchService {
         cancellation: &CancellationToken,
         notify: impl Fn(SearchEvent<'_>) + Sync,
     ) -> Result<SearchReport, SearchError> {
-        validate_tag_selector(criteria)?;
-        let matcher = ValueMatcher::new(criteria)?;
-        let pattern = Pattern::new(&criteria.file_types)?;
-        let threads = if criteria.search_threads == 0 {
-            std::thread::available_parallelism().map_or(1, usize::from)
-        } else {
-            criteria.search_threads
-        };
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()?;
-        let mut issues = Vec::new();
-        let filenames = if criteria.search_in_results {
-            self.match_filenames.clone()
-        } else {
-            collect_filenames(criteria, &pattern, cancellation, &mut issues)
-        };
+        let PreparedSearch {
+            pool,
+            matcher,
+            filenames,
+            mut issues,
+        } = self.prepare_search(criteria, cancellation)?;
         notify(SearchEvent::FileListCompleted(&filenames));
         let mut outcomes = Vec::new();
         let (searched_file_count, _) = process_files(
-            &pool,
+            pool,
             &filenames,
             criteria,
             &matcher,
@@ -348,29 +393,18 @@ impl SearchService {
         cancellation: &CancellationToken,
         notify: impl Fn(SearchProgressEvent<'_>) + Sync,
     ) -> Result<SearchSummary, SearchError> {
-        validate_tag_selector(criteria)?;
-        let matcher = ValueMatcher::new(criteria)?;
-        let pattern = Pattern::new(&criteria.file_types)?;
-        let threads = if criteria.search_threads == 0 {
-            std::thread::available_parallelism().map_or(1, usize::from)
-        } else {
-            criteria.search_threads
-        };
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()?;
-        let mut issues = Vec::new();
-        let filenames = if criteria.search_in_results {
-            self.match_filenames.clone()
-        } else {
-            collect_filenames(criteria, &pattern, cancellation, &mut issues)
-        };
+        let PreparedSearch {
+            pool,
+            matcher,
+            filenames,
+            mut issues,
+        } = self.prepare_search(criteria, cancellation)?;
         notify(SearchProgressEvent::FileListCompleted(&filenames));
 
         let mut match_filenames = Vec::new();
         let mut file_issues = Vec::new();
         let (searched_file_count, match_file_count) = process_files(
-            &pool,
+            pool,
             &filenames,
             criteria,
             &matcher,

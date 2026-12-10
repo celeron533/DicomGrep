@@ -1,7 +1,7 @@
 use dicom_core::{DataElement, Length, PrimitiveValue, Tag, VR, value::Value};
 use dicom_dictionary_std::{tags, uids};
 use dicom_grep_core::{
-    CancellationToken, CompleteReason, PrivateTag, SearchCriteria, SearchEvent,
+    CancellationToken, CompleteReason, MatchPattern, PrivateTag, SearchCriteria, SearchEvent,
     SearchProgressEvent, SearchService, reinterpret_value,
 };
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
@@ -228,6 +228,73 @@ fn streaming_search_retains_paths_but_releases_full_results_and_can_inspect_on_d
         .unwrap();
     assert_eq!(narrowed.total_file_count, 1);
     assert_eq!(narrowed.match_file_count, 1);
+}
+
+#[test]
+fn search_service_reuses_workers_across_modes_and_rebuilds_when_thread_count_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    write_dicom(&directory.path().join("smith.dcm"), "Smith^John");
+    let mut criteria = SearchCriteria {
+        search_path: directory.path().into(),
+        search_tag: Some(tags::PATIENT_NAME),
+        search_text: "Smith".into(),
+        search_threads: 1,
+        ..Default::default()
+    };
+    let mut service = SearchService::default();
+    let mut observed = Vec::new();
+
+    for (index, (streaming, threads)) in [(false, 1), (true, 1), (false, 2), (true, 1)]
+        .into_iter()
+        .enumerate()
+    {
+        if index == 1 {
+            criteria.search_threads = 2;
+            criteria.match_pattern = MatchPattern::Regex;
+            criteria.search_text = "[".into();
+            assert!(
+                service
+                    .search(&criteria, &CancellationToken::default())
+                    .is_err()
+            );
+            assert_eq!(service.matched_filenames().len(), 1);
+            criteria.match_pattern = MatchPattern::Normal;
+            criteria.search_text = "Smith".into();
+        }
+        criteria.search_threads = threads;
+        criteria.search_in_results = index > 0;
+        let worker = Mutex::new(None);
+        let record_worker = || {
+            *worker.lock().unwrap() =
+                Some((std::thread::current().id(), rayon::current_num_threads()));
+        };
+        if streaming {
+            let summary = service
+                .search_streaming_with_events(&criteria, &CancellationToken::default(), |event| {
+                    if matches!(event, SearchProgressEvent::LoadDicomFile(_)) {
+                        record_worker();
+                    }
+                })
+                .unwrap();
+            assert_eq!(summary.match_file_count, 1);
+        } else {
+            let report = service
+                .search_with_events(&criteria, &CancellationToken::default(), |event| {
+                    if matches!(event, SearchEvent::LoadDicomFile(_)) {
+                        record_worker();
+                    }
+                })
+                .unwrap();
+            assert_eq!(report.matches.len(), 1);
+        }
+        let (worker_id, actual_threads) = worker.into_inner().unwrap().unwrap();
+        assert_eq!(actual_threads, threads);
+        observed.push(worker_id);
+    }
+
+    assert_eq!(observed[0], observed[1]);
+    assert_ne!(observed[1], observed[2]);
+    assert_ne!(observed[0], observed[3]);
 }
 
 #[test]
