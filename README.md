@@ -522,6 +522,7 @@ framework is required.
 - `src/search/value.rs`: primitive value reinterpretation.
 - `src/main.rs`: C# CLI search arguments and command dispatch.
 - `src-tauri/`: independent Tauri desktop executable and configuration.
+- `src-tauri/src/backend/`: desktop settings, search, dictionary, export, and system commands.
 - `ui/`: Vue desktop interface.
 - `src/dictionary.rs`: custom Tag dictionaries, templates, and lookup.
 - `src/lookup.rs`: offline CLI dictionary listing.
