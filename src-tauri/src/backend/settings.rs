@@ -109,11 +109,17 @@ mod tests {
             ThemePreference::System,
             ThemePreference::Light,
             ThemePreference::Dark,
+            ThemePreference::HighContrast,
         ] {
             settings.theme = theme;
             write_settings(&path, &settings).unwrap();
             assert_eq!(read_settings(&path).unwrap().theme, theme);
         }
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("theme = \"high-contrast\"")
+        );
         for language in [
             LanguagePreference::System,
             LanguagePreference::English,

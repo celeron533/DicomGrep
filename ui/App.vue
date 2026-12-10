@@ -11,7 +11,7 @@ import RecentSearches from "./RecentSearches.vue";
 import { vResizableColumns } from "./resizableColumns";
 
 type DialogKind = "tag" | "sop" | "details" | "about";
-type ThemePreference = "system" | "light" | "dark";
+type ThemePreference = "system" | "light" | "dark" | "high-contrast";
 type FontSize = "small" | "default" | "large" | "extra-large";
 type History = { search_path: string; file_types: string; sop_class_uid: string; tag: string; private_creator: string; value: string };
 type Settings = History & {
@@ -201,7 +201,7 @@ function synchronizeLanguage() {
   if (!isTauri() || !languageReady) return;
   const labels = {
     file: t("file"), view: t("view"), help: t("help"), theme: t("theme"), language: t("language"),
-    system: t("system"), english: t("english"), chinese: t("chinese"), light: t("light"), dark: t("dark"),
+    system: t("system"), english: t("english"), chinese: t("chinese"), light: t("light"), dark: t("dark"), highContrast: t("highContrast"),
     fontSize: t("fontSize"), small: t("small"), fontDefault: t("fontDefault"), large: t("large"), extraLarge: t("extraLarge"),
     exportResults: t("exportResults"), exit: t("exit"), about: t("about"),
   };

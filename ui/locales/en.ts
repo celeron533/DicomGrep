@@ -1,7 +1,7 @@
 export const en = {
   language: "Language", system: "System", english: "English", chinese: "简体中文",
   file: "File", view: "View", help: "Help", exportResults: "Export results", textFiles: "Text files", exit: "Exit",
-  about: "About", theme: "Theme", light: "Light", dark: "Dark",
+  about: "About", theme: "Theme", light: "Light", dark: "Dark", highContrast: "High contrast",
   fontSize: "Font size", small: "Small", fontDefault: "Default", large: "Large", extraLarge: "Extra large",
   searchCriteria: "Search criteria", searchPath: "Search path", chooseFolder: "Choose folder",
   fileTypes: "File types", sopUid: "SOP Class UID", sopDictionary: "SOP Class dictionary",
@@ -19,7 +19,7 @@ export const en = {
   details: "Details", inspect: "Inspect", searchIssues: "{count} search issue(s)",
   statusCounts: "Matching files / Searched files / Total files", searchProgress: "Search progress",
   searchProgressValue: "{searched} of {total} files searched; {matches} matching files",
-  searchProgressTooltip: "Dark blue: matching files. Light blue: searched files without matches.",
+  searchProgressTooltip: "First segment: matching files. Second segment: searched files without matches.",
   close: "Close", tagDictionaryTitle: "DICOM Tag Dictionary", sopDictionaryTitle: "SOP Class Dictionary",
   filter: "Filter", tags: "Tags", uids: "UIDs", keyword: "Keyword", retired: "Retired", type: "Type",
   tagDetails: "Tag details", private: "Private", detectedVR: "Detected VR", dictionaryVR: "Dictionary VR",

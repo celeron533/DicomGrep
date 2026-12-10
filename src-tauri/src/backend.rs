@@ -34,6 +34,8 @@ pub enum ThemePreference {
     System,
     Light,
     Dark,
+    #[serde(rename = "high-contrast")]
+    HighContrast,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

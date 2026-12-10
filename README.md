@@ -125,7 +125,10 @@ from Help. Its **Check for updates** button checks the latest stable GitHub
 Release and offers a link when a newer version is available; it does not
 download or install updates.
 
-The View menu includes language, theme, and font-size choices. Language follows
+The View menu includes language, theme, and font-size choices. The manually
+selected **High contrast** theme uses a dark, high-contrast palette; when the
+operating system forces its own colors, those system colors take precedence.
+Native menus and title bars remain subject to the operating system. Language follows
 the system by default; English and Simplified Chinese are available. Manual
 choices and search fields are saved in `settings.toml` beside the executable.
 The settings file also contains the most recent 10 distinct searches. **Search

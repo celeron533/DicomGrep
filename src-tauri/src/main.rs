@@ -13,6 +13,7 @@ struct ThemeMenu {
     system: CheckMenuItem<tauri::Wry>,
     light: CheckMenuItem<tauri::Wry>,
     dark: CheckMenuItem<tauri::Wry>,
+    high_contrast: CheckMenuItem<tauri::Wry>,
 }
 struct LanguageMenu {
     system: CheckMenuItem<tauri::Wry>,
@@ -84,6 +85,7 @@ struct MenuLabels {
     chinese: String,
     light: String,
     dark: String,
+    high_contrast: String,
     font_size: String,
     small: String,
     font_default: String,
@@ -139,6 +141,10 @@ fn set_menu_language(
     theme
         .dark
         .set_text(&labels.dark)
+        .map_err(|e| e.to_string())?;
+    theme
+        .high_contrast
+        .set_text(&labels.high_contrast)
         .map_err(|e| e.to_string())?;
     language_menu
         .system
@@ -220,7 +226,7 @@ fn set_theme(
     let window_theme = match theme {
         ThemePreference::System => None,
         ThemePreference::Light => Some(tauri::Theme::Light),
-        ThemePreference::Dark => Some(tauri::Theme::Dark),
+        ThemePreference::Dark | ThemePreference::HighContrast => Some(tauri::Theme::Dark),
     };
     window
         .set_theme(window_theme)
@@ -233,6 +239,9 @@ fn set_theme(
         .map_err(|error| error.to_string())?;
     menu.dark
         .set_checked(theme == ThemePreference::Dark)
+        .map_err(|error| error.to_string())?;
+    menu.high_contrast
+        .set_checked(theme == ThemePreference::HighContrast)
         .map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -324,7 +333,20 @@ fn main() {
                 CheckMenuItem::with_id(app, "theme-light", "Light", true, false, None::<&str>)?;
             let dark =
                 CheckMenuItem::with_id(app, "theme-dark", "Dark", true, false, None::<&str>)?;
-            let theme = Submenu::with_items(app, "Theme", true, &[&system, &light, &dark])?;
+            let high_contrast = CheckMenuItem::with_id(
+                app,
+                "theme-high-contrast",
+                "High contrast",
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let theme = Submenu::with_items(
+                app,
+                "Theme",
+                true,
+                &[&system, &light, &dark, &high_contrast],
+            )?;
             let language_system =
                 CheckMenuItem::with_id(app, "language-system", "System", true, true, None::<&str>)?;
             let english =
@@ -370,6 +392,7 @@ fn main() {
                 system,
                 light,
                 dark,
+                high_contrast,
             });
             app.manage(LanguageMenu {
                 system: language_system,
@@ -442,10 +465,11 @@ fn main() {
                     eprintln!("Failed to send language menu event: {error}");
                 }
             }
-            "theme-system" | "theme-light" | "theme-dark" => {
+            "theme-system" | "theme-light" | "theme-dark" | "theme-high-contrast" => {
                 let theme = match event.id().as_ref() {
                     "theme-light" => "light",
                     "theme-dark" => "dark",
+                    "theme-high-contrast" => "high-contrast",
                     _ => "system",
                 };
                 if let Err(error) = app.emit("theme-requested", theme) {

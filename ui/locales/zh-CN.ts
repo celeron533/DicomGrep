@@ -3,7 +3,7 @@ import type { MessageKey } from "./en";
 export const zhCN: Record<MessageKey, string> = {
   language: "语言", system: "跟随系统", english: "English", chinese: "简体中文",
   file: "文件", view: "视图", help: "帮助", exportResults: "导出结果", textFiles: "文本文件", exit: "退出",
-  about: "关于", theme: "主题", light: "明亮", dark: "暗黑",
+  about: "关于", theme: "主题", light: "明亮", dark: "暗黑", highContrast: "高对比",
   fontSize: "字号", small: "小", fontDefault: "默认", large: "大", extraLarge: "特大",
   searchCriteria: "搜索条件", searchPath: "搜索路径", chooseFolder: "选择文件夹",
   fileTypes: "文件类型", sopUid: "SOP 类 UID", sopDictionary: "SOP 类字典",
@@ -21,7 +21,7 @@ export const zhCN: Record<MessageKey, string> = {
   details: "详情", inspect: "查看", searchIssues: "{count} 个搜索问题",
   statusCounts: "匹配文件数 / 已搜索文件数 / 文件总数", searchProgress: "搜索进度",
   searchProgressValue: "已搜索 {searched} / {total} 个文件，匹配 {matches} 个文件",
-  searchProgressTooltip: "深蓝：匹配文件；浅蓝：已搜索但未匹配的文件。",
+  searchProgressTooltip: "第一段：匹配文件；第二段：已搜索但未匹配的文件。",
   close: "关闭", tagDictionaryTitle: "DICOM 标签字典", sopDictionaryTitle: "SOP 类字典",
   filter: "筛选", tags: "个标签", uids: "个 UID", keyword: "关键字", retired: "已弃用", type: "类型",
   tagDetails: "标签详情", private: "私有", detectedVR: "解析出的 VR", dictionaryVR: "字典 VR",
