@@ -1,7 +1,7 @@
 use super::{Backend, FileRow, SearchState, Settings, lock};
 use dicom_grep_core::{
-    CancellationToken, CompleteReason, SearchCriteria, SearchError, SearchProgressEvent,
-    SearchService, SearchSummary,
+    CancellationToken, CompleteReason, MatchPattern, SearchCriteria, SearchError,
+    SearchProgressEvent, SearchService, SearchSummary,
 };
 use serde::Serialize;
 use std::{
@@ -89,6 +89,31 @@ pub struct Snapshot {
 }
 
 #[tauri::command]
+pub async fn validate_search_regex(
+    value: String,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_search_regex_impl(value, case_sensitive, whole_word)
+    })
+    .await
+    .map_err(|error| format!("Regex validation worker failed: {error}"))
+}
+
+fn validate_search_regex_impl(value: String, case_sensitive: bool, whole_word: bool) -> bool {
+    SearchCriteria {
+        search_text: value,
+        case_sensitive,
+        whole_word,
+        match_pattern: MatchPattern::Regex,
+        ..Default::default()
+    }
+    .validate_search_text()
+    .is_ok()
+}
+
+#[tauri::command]
 pub fn start_search(
     state: State<'_, Backend>,
     mut settings: Settings,
@@ -104,6 +129,11 @@ fn start_search_impl(
     in_results: bool,
 ) -> Result<(), String> {
     let criteria = settings.criteria(in_results)?;
+    if criteria.match_pattern == MatchPattern::Regex {
+        criteria
+            .validate_search_text()
+            .map_err(|_| "invalid_search_regex".to_owned())?;
+    }
     if !in_results && !criteria.search_path.is_dir() {
         return Err(format!(
             "Search directory does not exist: {}",
@@ -538,22 +568,49 @@ mod tests {
     }
 
     #[test]
-    fn invalid_expression_and_empty_narrowing_are_reported() {
+    fn invalid_expression_preserves_previous_search_results() {
         let dir = tempfile::tempdir().unwrap();
+        write_dicom(&dir.path().join("patient.dcm"), "Smith^John");
         let backend = Backend::default();
         let mut settings = Settings {
             search_path: dir.path().to_string_lossy().into(),
             file_types: "*.dcm".into(),
-            value: "[".into(),
-            pattern: "Regex".into(),
+            value: "Smith".into(),
+            pattern: "Normal".into(),
             ..Default::default()
         };
         assert!(start_search_impl(&backend, &mut settings, true).is_err());
         start_search_impl(&backend, &mut settings, false).unwrap();
         wait_for_search(&backend);
+        let generation = {
+            let search = lock(&backend.search).unwrap();
+            assert_eq!(search.results.len(), 1);
+            search.generation
+        };
+        settings.pattern = "Regex".into();
+        settings.value = "[".into();
+        for in_results in [false, true] {
+            assert_eq!(
+                start_search_impl(&backend, &mut settings, in_results).unwrap_err(),
+                "invalid_search_regex"
+            );
+        }
         let search = lock(&backend.search).unwrap();
-        assert_eq!(search.status, "Search failed");
-        assert_eq!(search.issues.len(), 1);
+        assert_eq!(search.generation, generation);
+        assert_eq!(search.results.len(), 1);
+        assert!(!search.working);
+    }
+
+    #[test]
+    fn regex_validation_command_uses_rust_search_rules() {
+        assert!(validate_search_regex_impl(
+            r"\p{Greek}+".into(),
+            false,
+            true
+        ));
+        assert!(validate_search_regex_impl("  ".into(), false, false));
+        assert!(!validate_search_regex_impl("[".into(), true, false));
+        assert!(!validate_search_regex_impl(r"(?=a)".into(), false, false));
     }
 
     #[test]

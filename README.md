@@ -94,6 +94,12 @@ By default, the search matches `*.dcm` files and ignores case. See
    **Search in Results** narrows the current result set; **Cancel** stops the
    search and retains completed results.
 
+In **Regex** mode, the value is checked as you type using the same Rust regex
+rules as search. Invalid expressions are marked beside the value field and
+cannot be submitted. Empty or whitespace-only values still disable value
+filtering. If validation is pending or unavailable, search remains available
+and checks the expression before changing the current results.
+
 If a background search panics and unwinds, the GUI reports the failure and
 discards its partial results. A new search can then be started.
 

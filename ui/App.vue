@@ -112,6 +112,8 @@ const searchProgress = computed(() => {
 });
 const error = ref<{ key: MessageKey; cause?: unknown } | null>(null);
 const launching = ref(false);
+const regexValidation = ref<"idle" | "pending" | "valid" | "invalid" | "unavailable">("idle");
+const regexValidationFailure = ref<unknown>(null);
 const memory = ref<number | null>(null);
 const memoryError = ref<unknown>(null);
 const maxThreads = Math.max(1, navigator.hardwareConcurrency || 1);
@@ -323,6 +325,34 @@ watch(form, () => {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => void saveSettings(), 400);
 }, { deep: true });
+
+watch(
+  [() => form.pattern, () => form.value, () => form.case_sensitive, () => form.whole_word],
+  ([pattern, value, caseSensitive, wholeWord], _, onCleanup) => {
+    regexValidation.value = "idle";
+    regexValidationFailure.value = null;
+    if (pattern !== "Regex" || value.length === 0) return;
+    regexValidation.value = "pending";
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (!isTauri()) {
+        if (!cancelled) regexValidation.value = "unavailable";
+        return;
+      }
+      try {
+        const valid = await invoke<boolean>("validate_search_regex", { value, caseSensitive, wholeWord });
+        if (!cancelled) regexValidation.value = valid ? "valid" : "invalid";
+      } catch (cause) {
+        if (!cancelled) {
+          regexValidationFailure.value = cause;
+          regexValidation.value = "unavailable";
+        }
+      }
+    }, 200);
+    onCleanup(() => { cancelled = true; window.clearTimeout(timer); });
+  },
+  { immediate: true, flush: "sync" },
+);
 
 async function openDialog(kind: DialogKind) {
   if (exportSession.value || closing) return;
@@ -611,22 +641,34 @@ async function refreshSearch() {
 }
 
 async function startSearch(inResults: boolean) {
-  if (launching.value || exportSession.value) return;
+  if (launching.value || exportSession.value || regexValidation.value === "invalid") return;
   cancelRequested.value = false;
   launching.value = true;
   error.value = null;
+  const searchSettings = snapshotSettings();
   try {
-    const settings = await invoke<Settings>("start_search", { settings: snapshotSettings(), inResults });
+    const settings = await invoke<Settings>("start_search", { settings: searchSettings, inResults });
     form.history = settings.history.map(entry => ({ ...entry, private_creator: entry.private_creator ?? "" }));
     await saveSettings();
-  } catch (cause) { showError("errorStartSearch", cause); }
+  } catch (cause) {
+    if (cause === "invalid_search_regex") {
+      if (form.pattern === "Regex" && form.value === searchSettings.value
+        && form.case_sensitive === searchSettings.case_sensitive && form.whole_word === searchSettings.whole_word) {
+        regexValidation.value = "invalid";
+      } else {
+        showError("errorInvalidRegex");
+      }
+    } else {
+      showError("errorStartSearch", cause);
+    }
+  }
   finally { launching.value = false; }
 }
 function searchFromCriteria(event: KeyboardEvent) {
   const target = event.target;
   if (!(target instanceof HTMLInputElement) || target.type !== "text") return;
   event.preventDefault();
-  if (launching.value || state.working || !isTauri()) return;
+  if (launching.value || state.working || !isTauri() || regexValidation.value === "invalid") return;
   void startSearch(false);
 }
 async function cancelSearch() {
@@ -833,11 +875,17 @@ onBeforeUnmount(() => {
         <label for="dicom-tag">{{ t("dicomTag") }}</label>
         <div class="field-with-button"><input id="dicom-tag" v-model="form.tag"><button :aria-label="t('tagDictionary')" @click="openDialog('tag')">...</button></div>
         <label for="private-creator">{{ t("privateCreator") }}</label><input id="private-creator" v-model="form.private_creator">
-        <label for="tag-value">{{ t("tagValue") }}</label><input id="tag-value" v-model="form.value">
+        <label for="tag-value">{{ t("tagValue") }}</label>
+        <input id="tag-value" v-model="form.value" :aria-invalid="regexValidation === 'invalid' ? 'true' : undefined"
+               :aria-describedby="regexValidation === 'invalid' || regexValidation === 'unavailable' ? 'regex-validation-message' : undefined">
+        <p v-if="regexValidation === 'invalid'" id="regex-validation-message" class="field-error" role="alert">{{ t("errorInvalidRegex") }}</p>
+        <p v-else-if="regexValidation === 'unavailable'" id="regex-validation-message" class="field-error" role="alert">
+          {{ t("errorRegexValidation") }}<template v-if="regexValidationFailure !== null">: {{ String(regexValidationFailure) }}</template>
+        </p>
         <RecentSearches :entries="recentSearchLabels" :label="t('recentSearches')" @select="applyHistory" />
         <div class="button-row">
-          <button :disabled="launching || state.working || !isTauri()" @click="startSearch(false)">{{ t("search") }}</button>
-          <button :disabled="launching || state.working || !state.matches" @click="startSearch(true)">{{ t("searchInResults") }}</button>
+          <button :disabled="launching || state.working || !isTauri() || regexValidation === 'invalid'" @click="startSearch(false)">{{ t("search") }}</button>
+          <button :disabled="launching || state.working || !state.matches || regexValidation === 'invalid'" @click="startSearch(true)">{{ t("searchInResults") }}</button>
           <button :disabled="!state.working || cancelRequested" @click="cancelSearch">{{ t("cancel") }}</button>
         </div>
         <label class="check"><input v-model="form.case_sensitive" type="checkbox"> {{ t("caseSensitive") }}</label>

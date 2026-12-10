@@ -109,6 +109,8 @@ p { margin: 7px 0; }
 .splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .criteria > label:not(.check):not(.inline-field) { display: block; margin: 8px 0 3px; }
 .criteria > input { width: 100%; }
+.criteria > input[aria-invalid="true"] { border-color: var(--error-text); }
+.field-error { color: var(--error-text); overflow-wrap: anywhere; }
 .field-with-button { display: flex; gap: 4px; }
 .field-with-button input { flex: 1; width: 0; }
 .field-with-button button { width: 30px; }

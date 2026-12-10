@@ -46,6 +46,8 @@ export const en = {
   errorDictionaryWarnings: "Could not load dictionary warnings",
   errorInspect: "Could not inspect file", errorExportMenu: "Could not update Export menu",
   errorSearchUpdate: "Could not update search", errorStartSearch: "Could not start search",
+  errorInvalidRegex: "Invalid regular expression.",
+  errorRegexValidation: "Could not validate the expression; it will be checked when searching",
   errorCancelSearch: "Could not cancel search", errorChooseFolder: "Could not choose folder",
   errorExport: "Could not export results", errorFileAction: "File action failed", errorExit: "Could not exit",
   errorCancelExport: "Could not cancel export",

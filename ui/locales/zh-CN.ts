@@ -48,6 +48,8 @@ export const zhCN: Record<MessageKey, string> = {
   errorDictionaryWarnings: "无法加载字典警告",
   errorInspect: "无法查看文件", errorExportMenu: "无法更新导出菜单",
   errorSearchUpdate: "无法更新搜索", errorStartSearch: "无法开始搜索",
+  errorInvalidRegex: "正则表达式无效。",
+  errorRegexValidation: "无法验证表达式；搜索时仍会进行检查",
   errorCancelSearch: "无法取消搜索", errorChooseFolder: "无法选择文件夹",
   errorExport: "无法导出结果", errorFileAction: "文件操作失败", errorExit: "无法退出",
   errorCancelExport: "无法取消导出",
