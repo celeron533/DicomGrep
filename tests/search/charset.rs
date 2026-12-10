@@ -90,10 +90,17 @@ fn decodes_leading_empty_character_set_for_all_dataset_text_values() {
             .iter()
             .any(|item| { item.tag == tags::PATIENT_COMMENTS && item.value_string == "홍" })
     );
+    let filtered_criteria = SearchCriteria {
+        search_sop_class_uid: uids::CT_IMAGE_STORAGE.into(),
+        ..all_text_criteria.clone()
+    };
+    let filtered = search(&filtered_criteria);
+    assert!(filtered.issues.is_empty(), "{:?}", filtered.issues);
+    assert_eq!(filtered.matches, report.matches);
     let observed = Mutex::new(None);
     let summary = SearchService::default()
         .search_streaming_with_options(
-            &all_text_criteria,
+            &filtered_criteria,
             &CancellationToken::default(),
             true,
             |event| {
@@ -155,5 +162,14 @@ fn decodes_leading_empty_character_set_for_all_dataset_text_values() {
             .unwrap_or_else(|| panic!("{file_name} did not match"));
         assert_eq!(result.patient_name, expected, "{file_name}");
         assert_eq!(result.items[0].value_string, expected, "{file_name}");
+        let filtered_criteria = SearchCriteria {
+            search_sop_class_uid: uids::CT_IMAGE_STORAGE.into(),
+            ..criteria
+        };
+        assert_eq!(
+            SearchService::inspect_file(&filtered_criteria, &path).unwrap(),
+            Some(result),
+            "{file_name}"
+        );
     }
 }

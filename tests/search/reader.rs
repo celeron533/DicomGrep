@@ -2,7 +2,7 @@ use super::common::{sample_object, search, write_object};
 use dicom_core::{DataElement, Length, VR, value::Value};
 use dicom_dictionary_std::{tags, uids};
 use dicom_grep_core::{CancellationToken, SearchCriteria, SearchService};
-use dicom_object::InMemDicomObject;
+use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 
 #[test]
 #[allow(deprecated)]
@@ -123,6 +123,174 @@ fn malformed_part10_and_truncated_data_set_are_reported() {
 }
 
 #[test]
+fn sop_prefilter_skips_truncated_values_only_for_mismatching_uid() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut uid = uids::CT_IMAGE_STORAGE.as_bytes().to_vec();
+    if uid.len() % 2 != 0 {
+        uid.push(0);
+    }
+    let mut dataset = b"\x08\x00\x16\x00UI".to_vec();
+    dataset.extend_from_slice(&(uid.len() as u16).to_le_bytes());
+    dataset.extend_from_slice(&uid);
+    dataset.extend_from_slice(b"\x10\x00\x10\x00PN\x08\x00Test");
+
+    std::fs::write(directory.path().join("raw.dcm"), &dataset).unwrap();
+    let part10 = directory.path().join("part10.dcm");
+    write_object(
+        &part10,
+        sample_object("Test"),
+        uids::EXPLICIT_VR_LITTLE_ENDIAN,
+    );
+    let file = std::fs::read(&part10).unwrap();
+    let meta_length = u32::from_le_bytes(file[140..144].try_into().unwrap()) as usize;
+    let mut truncated = file[..144 + meta_length].to_vec();
+    truncated.extend_from_slice(&dataset);
+    std::fs::write(part10, truncated).unwrap();
+
+    let mut criteria = SearchCriteria {
+        search_path: directory.path().into(),
+        search_sop_class_uid: uids::MR_IMAGE_STORAGE.into(),
+        ..Default::default()
+    };
+    let report = search(&criteria);
+    assert!(report.matches.is_empty());
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+
+    criteria.search_sop_class_uid = uids::CT_IMAGE_STORAGE.into();
+    assert_eq!(search(&criteria).issues.len(), 2);
+    criteria.search_sop_class_uid = "  ".into();
+    assert_eq!(search(&criteria).issues.len(), 2);
+}
+
+#[test]
+fn sop_prefilter_skips_truncated_deflated_dataset_for_mismatching_uid() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("deflated.dcm");
+    let mut state = 0x1234_5678_u32;
+    let text: String = (0..100_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            char::from(b'A' + (state % 26) as u8)
+        })
+        .collect();
+    let mut object = sample_object("Test");
+    object.put(DataElement::new(tags::PATIENT_COMMENTS, VR::UT, text));
+    write_object(&path, object, uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN);
+    let mut file = std::fs::read(&path).unwrap();
+    assert!(file.len() > 16_384);
+    file.truncate(file.len() / 2);
+    std::fs::write(path, file).unwrap();
+
+    let mut criteria = SearchCriteria {
+        search_path: directory.path().into(),
+        search_sop_class_uid: uids::MR_IMAGE_STORAGE.into(),
+        ..Default::default()
+    };
+    let report = search(&criteria);
+    assert!(report.matches.is_empty());
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+
+    criteria.search_sop_class_uid = uids::CT_IMAGE_STORAGE.into();
+    assert_eq!(search(&criteria).issues.len(), 1);
+}
+
+#[test]
+fn sop_prefilter_uses_dataset_uid_and_preserves_missing_uid_behavior() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut object = sample_object("Test")
+        .with_meta(FileMetaTableBuilder::new().transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN))
+        .unwrap();
+    object.put(DataElement::new(
+        tags::SOP_CLASS_UID,
+        VR::UI,
+        uids::MR_IMAGE_STORAGE,
+    ));
+    object
+        .write_to_file(directory.path().join("different.dcm"))
+        .unwrap();
+    let without_preamble = std::fs::read(directory.path().join("different.dcm")).unwrap();
+    std::fs::write(
+        directory.path().join("without-preamble.dcm"),
+        &without_preamble[128..],
+    )
+    .unwrap();
+    object.remove_element(tags::SOP_CLASS_UID);
+    let missing_path = directory.path().join("missing.dcm");
+    object.write_to_file(&missing_path).unwrap();
+    let missing = std::fs::read(&missing_path).unwrap();
+    let meta_length = u32::from_le_bytes(missing[140..144].try_into().unwrap()) as usize;
+    std::fs::write(
+        directory.path().join("missing-raw.dcm"),
+        &missing[144 + meta_length..],
+    )
+    .unwrap();
+
+    let mut criteria = SearchCriteria {
+        search_path: directory.path().into(),
+        search_sop_class_uid: uids::MR_IMAGE_STORAGE.into(),
+        search_tag: Some(tags::PATIENT_NAME),
+        ..Default::default()
+    };
+    let report = search(&criteria);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    assert_eq!(report.matches.len(), 4);
+    assert_eq!(
+        report
+            .matches
+            .iter()
+            .filter(|result| result.sop_class_uid.is_none())
+            .count(),
+        2
+    );
+
+    criteria.search_sop_class_uid = uids::CT_IMAGE_STORAGE.into();
+    let report = search(&criteria);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    assert_eq!(report.matches.len(), 2);
+    assert!(
+        report
+            .matches
+            .iter()
+            .all(|result| result.sop_class_uid.is_none())
+    );
+}
+
+#[test]
+fn sop_prefilter_preserves_file_meta_uid_inference() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut object = sample_object("Test")
+        .with_meta(FileMetaTableBuilder::new().transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN))
+        .unwrap();
+    object.update_meta(|meta| {
+        meta.media_storage_sop_class_uid.clear();
+        meta.media_storage_sop_instance_uid.clear();
+    });
+    object
+        .write_to_file(directory.path().join("missing-meta-uids.dcm"))
+        .unwrap();
+
+    for tag in [
+        tags::MEDIA_STORAGE_SOP_CLASS_UID,
+        tags::MEDIA_STORAGE_SOP_INSTANCE_UID,
+    ] {
+        let mut criteria = SearchCriteria {
+            search_path: directory.path().into(),
+            search_tag: Some(tag),
+            ..Default::default()
+        };
+        let unfiltered = search(&criteria);
+        assert!(unfiltered.issues.is_empty(), "{:?}", unfiltered.issues);
+        assert_eq!(unfiltered.matches.len(), 1);
+        criteria.search_sop_class_uid = uids::CT_IMAGE_STORAGE.into();
+        let filtered = search(&criteria);
+        assert!(filtered.issues.is_empty(), "{:?}", filtered.issues);
+        assert_eq!(filtered.matches, unfiltered.matches);
+    }
+}
+
+#[test]
 #[allow(
     deprecated,
     reason = "Verify support for the retired Big Endian transfer syntax"
@@ -145,13 +313,24 @@ fn filters_sop_class_and_reads_implicit_and_big_endian_files() {
     }
     let mut criteria = SearchCriteria {
         search_path: directory.path().into(),
-        search_sop_class_uid: uids::CT_IMAGE_STORAGE.into(),
         search_tag: Some(tags::PATIENT_NAME),
         ..Default::default()
     };
-    let report = search(&criteria);
+    let mut unfiltered = search(&criteria);
+    assert!(unfiltered.issues.is_empty(), "{:?}", unfiltered.issues);
+    criteria.search_sop_class_uid = uids::CT_IMAGE_STORAGE.into();
+    let mut report = search(&criteria);
     assert!(report.issues.is_empty(), "{:?}", report.issues);
     assert_eq!(report.matches.len(), 3);
+    unfiltered
+        .matches
+        .sort_by(|a, b| a.full_filename.cmp(&b.full_filename));
+    report
+        .matches
+        .sort_by(|a, b| a.full_filename.cmp(&b.full_filename));
+    assert_eq!(report.matches, unfiltered.matches);
     criteria.search_sop_class_uid = uids::MR_IMAGE_STORAGE.into();
-    assert!(search(&criteria).matches.is_empty());
+    let report = search(&criteria);
+    assert!(report.matches.is_empty());
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
 }

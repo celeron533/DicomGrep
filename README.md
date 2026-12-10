@@ -476,6 +476,10 @@ matches and `match_count` equals its length.
 - Exact SOP Class UID and Tag filters, combined with value matching using AND.
 - A blank SOP filter is ignored. As in C#, a missing Dataset SOP Class UID does
   not trigger rejection by the SOP filter.
+- When a SOP filter is specified, files with a nonmatching Dataset SOP Class UID
+  are rejected before the rest of the Dataset is read. Errors later in those
+  files may therefore not be reported; this early check assumes standard Tag
+  ordering and may behave differently for out-of-order or duplicate Tags.
 - Search both file meta information and the Dataset, recursively entering SQ
   items even when the parent sequence Tag does not match the requested Tag.
 - With an empty search text, matching SQ elements report `Count = N`; an SQ's
@@ -492,9 +496,9 @@ matches and `match_count` equals its length.
   the pattern; it is not a word-boundary search.
 - An all-whitespace search text disables primitive value filtering; unlike an
   empty string, it does not cause SQ count entries to be returned.
-- Bad files and inaccessible paths appear in `SearchReport.issues` without
-  aborting other files. Matching filenames are retained by the service for
-  `search_in_results`; complete results are owned by the returned report.
+- Detected bad files and inaccessible paths appear in `SearchReport.issues`
+  without aborting other files. Matching filenames are retained by the service
+  for `search_in_results`; complete results are owned by the returned report.
 
 ### Explicit Compatibility Limits
 
@@ -505,10 +509,9 @@ matches and `match_count` equals its length.
 - The result `buffer` contains the decoded primitive's bytes from DICOM-rs:
   text is UTF-8 and binary numbers use native byte order. It is not guaranteed
   to be the original on-disk byte sequence or original character encoding.
-- The straightforward reader currently loads the complete file into memory,
-  including pixel data, without decoding pixels. It does not reproduce
-  fo-dicom's lazy large-value loading. No streaming/performance work is
-  included.
+- Files not rejected by the SOP prefilter are loaded completely into memory,
+  including pixel data, without decoding pixels. This does not reproduce
+  fo-dicom's lazy large-value loading.
 - Supported transfer syntaxes and character sets depend on DICOM-rs. Tests
   cover explicit/implicit little endian, explicit big endian, deflated
   explicit little endian, and UTF-8 text; exhaustive fo-dicom parity is not

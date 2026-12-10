@@ -53,10 +53,7 @@ pub(super) fn search_dataset(
 ) -> Result<Option<ResultDicomFile>, SearchError> {
     let charset = dataset_text_charset(object, None)?;
     let sop_class_uid = read_string(object, tags::SOP_CLASS_UID, charset.as_ref())?;
-    if let Some(uid) = &sop_class_uid
-        && !criteria.search_sop_class_uid.trim().is_empty()
-        && uid != &criteria.search_sop_class_uid
-    {
+    if sop_class_mismatch(criteria, sop_class_uid.as_deref()) {
         return Ok(None);
     }
     let sop_class_name = sop_class_uid
@@ -95,6 +92,20 @@ pub(super) fn search_dataset(
         is_summary,
         items: items.items,
     }))
+}
+
+pub(super) fn prefix_sop_class_mismatch(
+    object: &InMemDicomObject,
+    criteria: &SearchCriteria,
+) -> Result<bool, SearchError> {
+    let charset = dataset_text_charset(object, None)?;
+    let uid = read_string(object, tags::SOP_CLASS_UID, charset.as_ref())?;
+    Ok(sop_class_mismatch(criteria, uid.as_deref()))
+}
+
+fn sop_class_mismatch(criteria: &SearchCriteria, uid: Option<&str>) -> bool {
+    !criteria.search_sop_class_uid.trim().is_empty()
+        && uid.is_some_and(|uid| uid != criteria.search_sop_class_uid)
 }
 
 fn read_string(
