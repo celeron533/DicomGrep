@@ -22,7 +22,7 @@ type FileRow = { id: number; filename: string; directory: string; full_path: str
 type Item = { tag: string; value: string; buffer: number[]; name: string; keyword: string; vr: string; detected_vr: string; vm: string; retired: boolean; private: boolean; private_creator: string | null };
 type TagEntry = { Tag: string; Name: string; Keyword: string; VR: string; VM: string; IsRetired: boolean; PrivateCreator?: string | null };
 type UidEntry = { UID: string; Name: string; Keyword: string; Type: string; IsRetired: boolean };
-type Snapshot = { generation: number; working: boolean; total: number; searched: number; matches: number; current: string; status: string; issues: string[]; results: FileRow[] };
+type Snapshot = { generation: number; working: boolean; total: number; searched: number; matches: number; current: string; status: string; issue_count: number; issues: string[]; results: FileRow[] };
 type ExportProgress = { phase: "started"; total: number } | { phase: "processing"; completed: number; total: number } | { phase: "saving"; total: number };
 type ExportResult = { status: "saved"; path: string } | { status: "cancelled" | "dismissed" };
 type ExportSession = { id: string; phase: "choosing" | "processing" | "saving"; completed: number; total: number; cancelling: boolean; cancelError: unknown | null; cancelOnStart: boolean };
@@ -101,7 +101,7 @@ const dictionaryWarnings = ref<string[]>([]);
 const resultPage = ref(0);
 const sortKey = ref<keyof FileRow | null>(null);
 const descending = ref(false);
-const state = reactive({ generation: 0, working: false, total: 0, searched: 0, matches: 0, current: "", status: "Ready", issues: [] as string[] });
+const state = reactive({ generation: 0, working: false, total: 0, searched: 0, matches: 0, current: "", status: "Ready", issue_count: 0, issues: [] as string[] });
 const cancelRequested = ref(false);
 const searchProgress = computed(() => {
   if (state.total === 0) return { matched: 0, unmatched: 0 };
@@ -581,7 +581,9 @@ async function updateExportMenu(enabled: boolean) {
 async function refreshSearch() {
   if (disposed) return;
   try {
-    const snapshot = await invoke<Snapshot>("search_snapshot", { offset: rows.value.length });
+    const snapshot = await invoke<Snapshot>("search_snapshot", {
+      generation: state.generation, offset: rows.value.length, issueOffset: state.issues.length,
+    });
     if (snapshot.generation !== state.generation) {
       sortKey.value = null;
       descending.value = false;
@@ -591,18 +593,17 @@ async function refreshSearch() {
       details.value = [];
       detailRequest++;
       state.generation = snapshot.generation;
-      if (snapshot.results.length && snapshot.results[0]?.id !== 0) {
-        pollTimer = window.setTimeout(() => void refreshSearch(), 50);
-        return;
-      }
+      state.issues = [];
     }
     Object.assign(state, { working: snapshot.working, total: snapshot.total, searched: snapshot.searched,
-      matches: snapshot.matches, current: snapshot.current, status: snapshot.status, issues: snapshot.issues });
+      matches: snapshot.matches, current: snapshot.current, status: snapshot.status, issue_count: snapshot.issue_count });
     if (!snapshot.working) cancelRequested.value = false;
     rows.value.push(...snapshot.results);
+    state.issues.push(...snapshot.issues);
     if (!selected.value && rows.value.length) void selectFile(rows.value[0]!);
     await updateExportMenu(!state.working && state.matches > 0 && !exportSession.value);
-    pollTimer = window.setTimeout(() => void refreshSearch(), rows.value.length < state.matches ? 50 : state.working ? 250 : 500);
+    pollTimer = window.setTimeout(() => void refreshSearch(),
+      rows.value.length < state.matches || state.issues.length < state.issue_count ? 50 : state.working ? 250 : 500);
   } catch (cause) {
     showError("errorSearchUpdate", cause);
     pollTimer = window.setTimeout(() => void refreshSearch(), 2000);
@@ -891,7 +892,7 @@ onBeforeUnmount(() => {
         </div></section>
       </section>
     </main>
-    <details v-if="state.issues.length" class="issues"><summary>{{ t("searchIssues", { count: state.issues.length }) }}</summary><div v-for="(issue, index) in state.issues" :key="index">{{ issue }}</div></details>
+    <details v-if="state.issue_count" class="issues"><summary>{{ t("searchIssues", { count: state.issue_count }) }}</summary><div v-for="(issue, index) in state.issues" :key="index">{{ issue }}</div></details>
     <section v-if="dictionaryWarnings.length" class="issues" role="status" aria-live="polite">
       <strong>{{ t("dictionaryWarnings") }}</strong>
       <div v-for="(warning, index) in dictionaryWarnings" :key="index">

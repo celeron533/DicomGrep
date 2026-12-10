@@ -90,6 +90,10 @@ pub struct Dictionary {
     private: Vec<IndexedEntry>,
     standard_exact: HashMap<Tag, usize>,
     standard_ranges: Vec<usize>,
+    public_exact: HashMap<Tag, usize>,
+    public_ranges: Vec<usize>,
+    public_patterns: HashSet<TagPattern>,
+    private_index: HashMap<String, HashMap<Tag, usize>>,
 }
 
 pub struct DictionaryLoad {
@@ -132,8 +136,8 @@ impl Dictionary {
                 read_entries(file, is_private, true)
             });
             match result {
-                Ok(entries) if is_private => dictionary.private = entries,
-                Ok(entries) => dictionary.public = entries,
+                Ok(entries) if is_private => dictionary.set_private(entries),
+                Ok(entries) => dictionary.set_public(entries),
                 Err(error) => warnings.push(format!("{}: {error}", path.display())),
             }
         }
@@ -162,15 +166,51 @@ impl Dictionary {
             private: Vec::new(),
             standard_exact,
             standard_ranges,
+            public_exact: HashMap::new(),
+            public_ranges: Vec::new(),
+            public_patterns: HashSet::new(),
+            private_index: HashMap::new(),
         })
     }
 
+    fn set_public(&mut self, entries: Vec<IndexedEntry>) {
+        self.public_exact.clear();
+        self.public_ranges.clear();
+        self.public_patterns.clear();
+        for (index, item) in entries.iter().enumerate() {
+            self.public_patterns.insert(item.pattern);
+            if item.pattern.mask == u32::MAX {
+                let tag = Tag((item.pattern.value >> 16) as u16, item.pattern.value as u16);
+                self.public_exact.insert(tag, index);
+            } else {
+                self.public_ranges.push(index);
+            }
+        }
+        self.public = entries;
+    }
+
+    fn set_private(&mut self, entries: Vec<IndexedEntry>) {
+        self.private_index.clear();
+        for (index, item) in entries.iter().enumerate() {
+            let creator = item
+                .entry
+                .private_creator
+                .as_ref()
+                .expect("validated private entry has a creator");
+            let tag = Tag((item.pattern.value >> 16) as u16, item.pattern.value as u16);
+            self.private_index
+                .entry(creator.clone())
+                .or_default()
+                .insert(tag, index);
+        }
+        self.private = entries;
+    }
+
     pub fn public_entries(&self) -> Vec<TagEntry> {
-        let overridden: HashSet<_> = self.public.iter().map(|item| item.pattern).collect();
         let mut entries: Vec<_> = self
             .standard
             .iter()
-            .filter(|item| !overridden.contains(&item.pattern))
+            .filter(|item| !self.public_patterns.contains(&item.pattern))
             .map(|item| item.entry.clone())
             .collect();
         entries.extend(self.public.iter().map(|item| item.entry.clone()));
@@ -185,22 +225,22 @@ impl Dictionary {
         if tag.group() % 2 == 1 && tag.element() >= 0x1000 {
             let creator = creator?;
             let relative = Tag(tag.group(), tag.element() & 0x00ff);
-            return self
-                .private
-                .iter()
-                .find(|item| {
-                    item.entry.private_creator.as_deref() == Some(creator)
-                        && item.pattern.matches(relative)
-                })
-                .map(|item| &item.entry);
+            let index = self.private_index.get(creator)?.get(&relative)?;
+            return Some(&self.private[*index].entry);
         }
-        if let Some(entry) = self
-            .public
-            .iter()
-            .filter(|item| tag.group() % 2 == 0 && item.pattern.matches(tag))
-            .max_by_key(|item| item.pattern.specificity())
-        {
-            return Some(&entry.entry);
+        if tag.group() % 2 == 0 {
+            if let Some(index) = self.public_exact.get(&tag) {
+                return Some(&self.public[*index].entry);
+            }
+            if let Some(entry) = self
+                .public_ranges
+                .iter()
+                .map(|index| &self.public[*index])
+                .filter(|item| item.pattern.matches(tag))
+                .max_by_key(|item| item.pattern.specificity())
+            {
+                return Some(&entry.entry);
+            }
         }
         if let Some(index) = self.standard_exact.get(&tag) {
             return Some(&self.standard[*index].entry);
@@ -412,6 +452,60 @@ mod tests {
             dict.find(Tag(0x0010, 0x0010), None).unwrap().keyword,
             "PatientName"
         );
+    }
+
+    #[test]
+    fn indexed_custom_lookups_preserve_precedence_and_dictionary_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(PUBLIC_FILE),
+            "Tag,Name,Keyword,VR,VM,IsRetired\n\
+             \"(60xx,3000)\",Wide,Wide,OW,1,false\n\
+             \"(600x,3000)\",Narrow,Narrow,OW,1,false\n\
+             \"(6002,3000)\",Exact,Exact,OW,1,false\n\
+             \"(0010,0010)\",Custom Patient,CustomPatient,PN,1,false\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(PRIVATE_FILE),
+            "PrivateCreator,Tag,Name,Keyword,VR,VM,IsRetired\n\
+             ACME,\"(0011,xx01)\",First,First,LO,1,false\n\
+             ACME,\"(0011,xx02)\",Second,Second,LO,1,false\n\
+             OTHER,\"(0011,xx01)\",Other,Other,LO,1,false\n\
+             ACME,\"(0013,xx01)\",Different Group,DifferentGroup,LO,1,false\n",
+        )
+        .unwrap();
+        let loaded = Dictionary::load_from_dir(dir.path()).unwrap();
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let dict = loaded.dictionary;
+        for (tag, name) in [
+            (Tag(0x6002, 0x3000), "Exact"),
+            (Tag(0x6004, 0x3000), "Narrow"),
+            (Tag(0x6010, 0x3000), "Wide"),
+            (Tag(0x0010, 0x0010), "Custom Patient"),
+        ] {
+            assert_eq!(dict.find(tag, None).unwrap().name, name);
+        }
+        for (tag, creator, name) in [
+            (Tag(0x0011, 0x1001), "ACME", "First"),
+            (Tag(0x0011, 0x2201), "ACME", "First"),
+            (Tag(0x0011, 0x1002), "ACME", "Second"),
+            (Tag(0x0011, 0x1001), "OTHER", "Other"),
+            (Tag(0x0013, 0x1001), "ACME", "Different Group"),
+        ] {
+            assert_eq!(dict.find(tag, Some(creator)).unwrap().name, name);
+        }
+        assert!(dict.find(Tag(0x0011, 0x1001), None).is_none());
+        assert!(dict.find(Tag(0x0011, 0x1001), Some("acme")).is_none());
+        assert!(dict.find(Tag(0x0011, 0x1003), Some("ACME")).is_none());
+        let entries = dict.public_entries();
+        let patient: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.tag == "(0010,0010)")
+            .collect();
+        assert_eq!(patient.len(), 1);
+        assert_eq!(patient[0].name, "Custom Patient");
+        assert_eq!(dict.private_entries().len(), 4);
     }
 
     #[test]

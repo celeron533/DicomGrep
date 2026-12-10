@@ -371,6 +371,7 @@ pub struct Snapshot {
     matches: usize,
     current: String,
     status: String,
+    issue_count: usize,
     issues: Vec<String>,
     results: Vec<FileRow>,
 }
@@ -546,10 +547,18 @@ pub fn cancel_search(state: State<'_, Backend>) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn search_snapshot(state: State<'_, Backend>, offset: usize) -> Result<Snapshot, String> {
-    let search = lock(&state.search)?;
-    Ok(Snapshot {
+fn make_search_snapshot(
+    search: &SearchState,
+    generation: u64,
+    offset: usize,
+    issue_offset: usize,
+) -> Snapshot {
+    let (offset, issue_offset) = if generation == search.generation {
+        (offset, issue_offset)
+    } else {
+        (0, 0)
+    };
+    Snapshot {
         generation: search.generation,
         working: search.working,
         total: search.total,
@@ -561,7 +570,14 @@ pub fn search_snapshot(state: State<'_, Backend>, offset: usize) -> Result<Snaps
         } else {
             search.status.clone()
         },
-        issues: search.issues.clone(),
+        issue_count: search.issues.len(),
+        issues: search
+            .issues
+            .iter()
+            .skip(issue_offset)
+            .take(200)
+            .cloned()
+            .collect(),
         results: search
             .results
             .iter()
@@ -569,7 +585,23 @@ pub fn search_snapshot(state: State<'_, Backend>, offset: usize) -> Result<Snaps
             .take(200)
             .cloned()
             .collect(),
-    })
+    }
+}
+
+#[tauri::command]
+pub fn search_snapshot(
+    state: State<'_, Backend>,
+    generation: u64,
+    offset: usize,
+    issue_offset: usize,
+) -> Result<Snapshot, String> {
+    let search = lock(&state.search)?;
+    Ok(make_search_snapshot(
+        &search,
+        generation,
+        offset,
+        issue_offset,
+    ))
 }
 
 #[derive(Serialize)]
@@ -1158,6 +1190,47 @@ mod tests {
         assert!(matches.is_empty());
         assert_eq!(batch.completions, 0);
         assert!(batch.take().is_none());
+    }
+
+    #[test]
+    fn search_snapshot_pages_issues_and_resets_offsets_for_new_generations() {
+        let search = SearchState {
+            generation: 7,
+            issues: (0..450).map(|index| format!("issue {index}")).collect(),
+            results: vec![FileRow {
+                id: 0,
+                filename: "file.dcm".into(),
+                directory: String::new(),
+                full_path: "file.dcm".into(),
+                patient: String::new(),
+                sop_name: String::new(),
+                sop_uid: String::new(),
+                matches: 1,
+            }],
+            ..Default::default()
+        };
+        let first = make_search_snapshot(&search, 6, 100, 400);
+        assert_eq!(first.generation, 7);
+        assert_eq!(first.issue_count, 450);
+        assert_eq!(first.issues.len(), 200);
+        assert_eq!(first.issues[0], "issue 0");
+        assert_eq!(first.results[0].id, 0);
+
+        let second = make_search_snapshot(&search, 7, 1, 200);
+        assert_eq!(second.issue_count, 450);
+        assert_eq!(second.issues.len(), 200);
+        assert_eq!(second.issues[0], "issue 200");
+        assert!(second.results.is_empty());
+
+        let last = make_search_snapshot(&search, 7, 1, 400);
+        assert_eq!(last.issues.len(), 50);
+        assert_eq!(last.issues.last().unwrap(), "issue 449");
+        assert!(make_search_snapshot(&search, 7, 1, 450).issues.is_empty());
+        assert!(
+            make_search_snapshot(&search, 7, 1, usize::MAX)
+                .issues
+                .is_empty()
+        );
     }
 
     #[test]
