@@ -94,6 +94,9 @@ By default, the search matches `*.dcm` files and ignores case. See
    **Search in Results** narrows the current result set; **Cancel** stops the
    search and retains completed results.
 
+If a background search panics and unwinds, the GUI reports the failure and
+discards its partial results. A new search can then be started.
+
 The GUI also supports sorting results, exporting matching filenames, resizing
 panes and table columns, and opening a matching file's context menu for file
 and folder actions. Export rereads matching files; inaccessible or changed

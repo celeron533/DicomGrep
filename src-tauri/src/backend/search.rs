@@ -1,7 +1,12 @@
 use super::{Backend, FileRow, SearchState, Settings, lock};
-use dicom_grep_core::{CancellationToken, CompleteReason, SearchCriteria, SearchProgressEvent};
+use dicom_grep_core::{
+    CancellationToken, CompleteReason, SearchCriteria, SearchError, SearchProgressEvent,
+    SearchService, SearchSummary,
+};
 use serde::Serialize;
 use std::{
+    any::Any,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -14,19 +19,11 @@ fn flush_search_update_batch(
     generation: u64,
 ) {
     // Keep batches in delivery order so result IDs stay aligned with search paths.
-    let mut batch = match batch.lock() {
-        Ok(batch) => batch,
-        Err(error) => {
-            eprintln!("Search update batch lock failed: {error}");
-            return;
-        }
-    };
+    let mut batch = batch.lock().expect("Search update batch lock poisoned");
     let Some((searched, current, matches)) = batch.take() else {
         return;
     };
-    let Ok(mut search) = shared.lock() else {
-        return;
-    };
+    let mut search = shared.lock().expect("Search state lock poisoned");
     if search.generation != generation {
         return;
     }
@@ -126,7 +123,7 @@ fn start_search_impl(
     {
         return Err("There are no results to search".into());
     }
-    let mut service = search.service.take().unwrap_or_default();
+    let service = search.service.take().unwrap_or_default();
     let token = CancellationToken::default();
     search.generation = search.generation.wrapping_add(1);
     let generation = search.generation;
@@ -147,21 +144,20 @@ fn start_search_impl(
         ..Default::default()
     }));
     let callback_batch = Arc::clone(&update_batch);
-    std::thread::spawn(move || {
-        let outcome =
+    let worker = std::thread::Builder::new().spawn(move || {
+        run_search_worker(&shared, &update_batch, generation, service, |service| {
             service.search_streaming_with_options(&criteria, &token, true, |event| match event {
                 SearchProgressEvent::FileListCompleted(files) => {
-                    if let Ok(mut search) = shared.lock()
-                        && search.generation == generation
-                    {
+                    let mut search = shared.lock().expect("Search state lock poisoned");
+                    if search.generation == generation {
                         search.total = files.len();
                     }
                 }
                 SearchProgressEvent::LoadDicomFile(path) => {
                     let should_flush = {
-                        let Ok(mut batch) = callback_batch.lock() else {
-                            return;
-                        };
+                        let mut batch = callback_batch
+                            .lock()
+                            .expect("Search update batch lock poisoned");
                         batch.current = Some(path.to_string_lossy().into_owned());
                         batch.should_flush()
                     };
@@ -175,9 +171,9 @@ fn start_search_impl(
                     ..
                 } => {
                     let should_flush = {
-                        let Ok(mut batch) = callback_batch.lock() else {
-                            return;
-                        };
+                        let mut batch = callback_batch
+                            .lock()
+                            .expect("Search update batch lock poisoned");
                         batch.completions += 1;
                         batch.searched = searched_file_count;
                         if let Some(file) = result {
@@ -191,39 +187,92 @@ fn start_search_impl(
                         flush_search_update_batch(&shared, &callback_batch, generation);
                     }
                 }
-            });
-        flush_search_update_batch(&shared, &update_batch, generation);
-        match shared.lock() {
-            Ok(mut search) => {
-                search.service = Some(service);
-                search.paths.clear();
-                search.working = false;
-                search.cancellation = None;
-                match outcome {
-                    Ok(summary) => {
-                        search.total = summary.total_file_count;
-                        search.searched = summary.searched_file_count;
-                        search.status = match summary.reason {
-                            CompleteReason::Normal => "Search complete",
-                            CompleteReason::UserCancelled => "Search cancelled",
-                        }
-                        .into();
-                        search.issues = summary
-                            .issues
-                            .into_iter()
-                            .map(|issue| format!("{}: {}", issue.path.display(), issue.message))
-                            .collect();
-                    }
-                    Err(error) => {
-                        search.status = "Search failed".into();
-                        search.issues.push(error.to_string());
-                    }
-                }
-            }
-            Err(error) => eprintln!("Search state lock failed: {error}"),
-        };
+            })
+        });
     });
+    if let Err(error) = worker {
+        let message = format!("Could not start background search: {error}");
+        search.working = false;
+        search.cancellation = None;
+        search.status = "Search failed".into();
+        search.issues.push(message.clone());
+        return Err(message);
+    }
     Ok(())
+}
+
+fn run_search_worker(
+    shared: &Arc<Mutex<SearchState>>,
+    batch: &Mutex<SearchUpdateBatch>,
+    generation: u64,
+    mut service: SearchService,
+    run: impl FnOnce(&mut SearchService) -> Result<SearchSummary, SearchError>,
+) {
+    // A panicking search service is discarded instead of being reused.
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = run(&mut service);
+        flush_search_update_batch(shared, batch, generation);
+        let mut search = shared.lock().expect("Search state lock poisoned");
+        if search.generation != generation {
+            return;
+        }
+        search.service = Some(service);
+        search.paths.clear();
+        search.working = false;
+        search.cancellation = None;
+        match outcome {
+            Ok(summary) => {
+                search.total = summary.total_file_count;
+                search.searched = summary.searched_file_count;
+                search.status = match summary.reason {
+                    CompleteReason::Normal => "Search complete",
+                    CompleteReason::UserCancelled => "Search cancelled",
+                }
+                .into();
+                search.issues = summary
+                    .issues
+                    .into_iter()
+                    .map(|issue| format!("{}: {}", issue.path.display(), issue.message))
+                    .collect();
+            }
+            Err(error) => {
+                search.status = "Search failed".into();
+                search.issues.push(error.to_string());
+            }
+        }
+    }));
+    let Err(payload) = result else {
+        return;
+    };
+    let (mut search, poisoned) = match shared.lock() {
+        Ok(search) => (search, false),
+        Err(error) => (error.into_inner(), true),
+    };
+    if search.generation != generation {
+        if poisoned {
+            eprintln!("Search state lock was poisoned after the search generation changed");
+        }
+        return;
+    }
+    // Invalidate snapshots that may already contain partial results.
+    *search = SearchState {
+        generation: generation.wrapping_add(1),
+        status: "Search failed".into(),
+        issues: vec![format!(
+            "Background search failed unexpectedly; partial results were discarded: {}",
+            panic_message(payload.as_ref())
+        )],
+        ..Default::default()
+    };
+    shared.clear_poison();
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown panic payload")
 }
 
 #[tauri::command]
@@ -505,6 +554,180 @@ mod tests {
         let search = lock(&backend.search).unwrap();
         assert_eq!(search.status, "Search failed");
         assert_eq!(search.issues.len(), 1);
+    }
+
+    #[test]
+    fn background_panics_clear_partial_results_and_allow_a_new_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("patient.dcm");
+        write_dicom(&path, "Smith^John");
+
+        for scenario in [
+            "plain",
+            "search lock",
+            "batch lock",
+            "poisoned search",
+            "poisoned batch",
+            "other payload",
+        ] {
+            let backend = Backend::default();
+            *lock(&backend.search).unwrap() = SearchState {
+                generation: 7,
+                working: true,
+                cancellation: Some(CancellationToken::default()),
+                paths: vec![path.clone()],
+                results: vec![FileRow {
+                    id: 0,
+                    filename: "patient.dcm".into(),
+                    directory: dir.path().to_string_lossy().into(),
+                    full_path: path.to_string_lossy().into(),
+                    patient: "Smith^John".into(),
+                    sop_name: String::new(),
+                    sop_uid: String::new(),
+                    matches: 1,
+                }],
+                ..Default::default()
+            };
+            let shared = Arc::clone(&backend.search);
+            let worker =
+                std::thread::spawn(move || {
+                    let batch = Mutex::new(SearchUpdateBatch::default());
+                    run_search_worker(&shared, &batch, 7, SearchService::default(), |_| {
+                        match scenario {
+                            "search lock" => {
+                                let _guard = shared.lock().unwrap();
+                                panic!("search lock panic");
+                            }
+                            "batch lock" => {
+                                let _guard = batch.lock().unwrap();
+                                panic!("batch lock panic");
+                            }
+                            "poisoned search" | "poisoned batch" => {
+                                std::thread::scope(|scope| {
+                                    let worker = scope.spawn(|| {
+                                        if scenario == "poisoned search" {
+                                            let _guard = shared.lock().unwrap();
+                                            panic!("poison search state");
+                                        }
+                                        let _guard = batch.lock().unwrap();
+                                        panic!("poison search batch");
+                                    });
+                                    assert!(worker.join().is_err());
+                                });
+                                Ok(SearchSummary {
+                                    total_file_count: 0,
+                                    searched_file_count: 0,
+                                    match_file_count: 0,
+                                    issues: Vec::new(),
+                                    reason: CompleteReason::Normal,
+                                })
+                            }
+                            "other payload" => std::panic::panic_any(42_u32),
+                            _ => panic!("search panic"),
+                        }
+                    });
+                });
+            worker.join().unwrap();
+
+            let search = lock(&backend.search).unwrap();
+            let snapshot = make_search_snapshot(&search, 7, 1, 0);
+            assert_eq!(snapshot.generation, 8, "{scenario}");
+            assert!(!snapshot.working, "{scenario}");
+            assert_eq!(snapshot.status, "Search failed", "{scenario}");
+            assert_eq!(snapshot.matches, 0, "{scenario}");
+            assert!(snapshot.results.is_empty(), "{scenario}");
+            assert_eq!(snapshot.issue_count, 1, "{scenario}");
+            assert!(
+                snapshot.issues[0].contains(match scenario {
+                    "other payload" => "unknown panic payload",
+                    "poisoned search" | "poisoned batch" => "poisoned",
+                    _ => "panic",
+                }),
+                "{scenario}: {:?}",
+                snapshot.issues
+            );
+            assert!(search.cancellation.is_none(), "{scenario}");
+            assert!(search.service.is_none(), "{scenario}");
+            assert!(search.paths.is_empty(), "{scenario}");
+            drop(search);
+            assert!(result_target(&backend, 7, 0).is_err(), "{scenario}");
+
+            let mut settings = Settings {
+                search_path: dir.path().to_string_lossy().into(),
+                file_types: "*.dcm".into(),
+                ..Default::default()
+            };
+            assert!(start_search_impl(&backend, &mut settings, true).is_err());
+            start_search_impl(&backend, &mut settings, false).unwrap();
+            wait_for_search(&backend);
+            let search = lock(&backend.search).unwrap();
+            assert_eq!(search.status, "Search complete", "{scenario}");
+            assert_eq!(search.results.len(), 1, "{scenario}");
+        }
+    }
+
+    #[test]
+    fn callback_panic_is_reported_by_the_background_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        write_dicom(&dir.path().join("patient.dcm"), "Smith^John");
+        let backend = Backend::default();
+        *lock(&backend.search).unwrap() = SearchState {
+            generation: 4,
+            working: true,
+            cancellation: Some(CancellationToken::default()),
+            ..Default::default()
+        };
+        let shared = Arc::clone(&backend.search);
+        let criteria = SearchCriteria {
+            search_path: dir.path().into(),
+            search_threads: 1,
+            ..Default::default()
+        };
+        let (finished, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let batch = Mutex::new(SearchUpdateBatch::default());
+            run_search_worker(&shared, &batch, 4, SearchService::default(), |service| {
+                service.search_streaming_with_options(
+                    &criteria,
+                    &CancellationToken::default(),
+                    true,
+                    |event| {
+                        if matches!(event, SearchProgressEvent::FileCompleted { .. }) {
+                            panic!("completion callback panic");
+                        }
+                    },
+                )
+            });
+            finished.send(()).unwrap();
+        });
+        wait.recv_timeout(Duration::from_secs(10))
+            .expect("search worker did not finish after callback panic");
+        worker.join().unwrap();
+        let search = lock(&backend.search).unwrap();
+        assert_eq!(search.generation, 5);
+        assert!(!search.working);
+        assert_eq!(search.status, "Search failed");
+        assert_eq!(search.issues.len(), 1);
+        assert!(search.issues[0].contains("partial results were discarded"));
+    }
+
+    #[test]
+    fn stale_worker_panic_does_not_replace_newer_search_state() {
+        let shared = Arc::new(Mutex::new(SearchState {
+            generation: 9,
+            working: true,
+            status: "Searching".into(),
+            ..Default::default()
+        }));
+        let batch = Mutex::new(SearchUpdateBatch::default());
+        run_search_worker(&shared, &batch, 8, SearchService::default(), |_| {
+            panic!("stale worker panic");
+        });
+        let search = lock(&shared).unwrap();
+        assert_eq!(search.generation, 9);
+        assert!(search.working);
+        assert_eq!(search.status, "Searching");
+        assert!(search.issues.is_empty());
     }
 
     #[test]
