@@ -528,5 +528,5 @@ framework is required.
 - `data/*.csv`: generated standard dictionary records.
 - `data/metadata.json`: dictionary edition, generation time, and XML source.
 - `scripts/update-dictionaries.mjs`: reproducible dictionary data generation.
-- `tests/search.rs`: synthetic DICOM fixtures and end-to-end search tests.
+- `tests/search/`: synthetic DICOM fixtures and search, decoding, and CLI tests.
 - `examples/search.rs`: minimal library invocation separate from the CLI.
