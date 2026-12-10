@@ -14,6 +14,7 @@ pub(super) fn search_file(
     filename: &Path,
     criteria: &SearchCriteria,
     matcher: &ValueMatcher,
+    is_summary: bool,
 ) -> Result<Option<ResultDicomFile>, SearchError> {
     let mut reader = BufReader::new(File::open(filename)?);
     let mut header = Vec::with_capacity(132);
@@ -23,7 +24,14 @@ pub(super) fn search_file(
         header.starts_with(b"DICM") || (header.len() >= 132 && &header[128..132] == b"DICM");
     if has_file_meta || header.len() < 8 {
         let object = dicom_object::from_reader(reader)?;
-        return search_dataset(filename, criteria, matcher, &object, Some(object.meta()));
+        return search_dataset(
+            filename,
+            criteria,
+            matcher,
+            &object,
+            Some(object.meta()),
+            is_summary,
+        );
     }
 
     let explicit = VR::from_binary([header[4], header[5]]).is_some();
@@ -38,5 +46,5 @@ pub(super) fn search_file(
         .from_reader(reader);
     let mut object = InMemDicomObject::new_empty();
     collector.read_dataset_to_end(&mut object)?;
-    search_dataset(filename, criteria, matcher, &object, None)
+    search_dataset(filename, criteria, matcher, &object, None, is_summary)
 }

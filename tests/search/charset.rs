@@ -1,8 +1,9 @@
 use super::common::{sample_object, search, write_object};
 use dicom_core::{DataElement, Length, VR, value::Value};
 use dicom_dictionary_std::{tags, uids};
-use dicom_grep_core::{SearchCriteria, SearchService};
+use dicom_grep_core::{CancellationToken, SearchCriteria, SearchProgressEvent, SearchService};
 use dicom_object::InMemDicomObject;
+use std::sync::Mutex;
 
 #[test]
 fn decodes_leading_empty_character_set_for_all_dataset_text_values() {
@@ -88,6 +89,30 @@ fn decodes_leading_empty_character_set_for_all_dataset_text_values() {
             .items
             .iter()
             .any(|item| { item.tag == tags::PATIENT_COMMENTS && item.value_string == "홍" })
+    );
+    let observed = Mutex::new(None);
+    let summary = SearchService::default()
+        .search_streaming_with_options(
+            &all_text_criteria,
+            &CancellationToken::default(),
+            true,
+            |event| {
+                if let SearchProgressEvent::FileCompleted {
+                    result: Some(result),
+                    ..
+                } = event
+                {
+                    *observed.lock().unwrap() =
+                        Some((result.patient_name.clone(), result.match_count));
+                }
+            },
+        )
+        .unwrap();
+    assert!(summary.issues.is_empty());
+    assert_eq!(summary.match_file_count, 1);
+    assert_eq!(
+        observed.into_inner().unwrap(),
+        Some(("Hong^Gildong=洪^吉洞=홍^길동".into(), 3))
     );
 
     for (file_name, declaration, encoded_name, expected) in [

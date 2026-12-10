@@ -176,7 +176,7 @@ impl FileRow {
             patient: file.patient_name.clone(),
             sop_name: file.sop_class_name.clone().unwrap_or_default(),
             sop_uid: file.sop_class_uid.clone().unwrap_or_default(),
-            matches: file.items.len(),
+            matches: file.match_count,
         }
     }
 }

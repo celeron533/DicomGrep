@@ -457,6 +457,13 @@ complete. Keep callbacks short and nonblocking. Results and errors are
 borrowed during callbacks; clone them when needed beyond the callback. No UI
 framework is required.
 
+`search_streaming_with_options` accepts an `is_summary` flag. When true, each
+matching file has an empty `items` list and its `match_count` reports the number
+of matches, without constructing item details. Use `inspect_file` to read
+details on demand; the file may have changed since the search. With the flag
+set to false, or with `search_streaming_with_events`, `items` contains all
+matches and `match_count` equals its length.
+
 ### Behavior Preserved
 
 - Collect candidate filenames first, optionally including subdirectories.

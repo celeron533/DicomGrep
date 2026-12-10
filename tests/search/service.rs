@@ -1,10 +1,13 @@
-use super::common::{search, write_dicom};
-use dicom_dictionary_std::tags;
+use super::common::{sample_object, search, write_dicom, write_object};
+use dicom_core::{DataElement, Length, PrimitiveValue, Tag, VR, value::Value};
+use dicom_dictionary_std::{tags, uids};
 use dicom_grep_core::{
-    CancellationToken, CompleteReason, MatchPattern, SearchCriteria, SearchEvent,
+    CancellationToken, CompleteReason, MatchPattern, PrivateTag, SearchCriteria, SearchEvent,
     SearchProgressEvent, SearchService,
 };
+use dicom_object::InMemDicomObject;
 use std::{
+    collections::HashMap,
     sync::{Condvar, Mutex},
     time::Duration,
 };
@@ -70,6 +73,10 @@ fn streaming_search_retains_paths_but_releases_full_results_and_can_inspect_on_d
                 ..
             } = event
             {
+                if let Some(result) = result {
+                    assert!(!result.is_summary);
+                    assert_eq!(result.match_count, result.items.len());
+                }
                 observed.lock().unwrap().push((
                     filename.file_name().unwrap().to_string_lossy().into_owned(),
                     result.map(|result| result.items[0].buffer.clone()),
@@ -93,6 +100,8 @@ fn streaming_search_retains_paths_but_releases_full_results_and_can_inspect_on_d
         .unwrap();
     assert_eq!(inspected.items[0].value_string, "Smith^John");
     assert_eq!(inspected.items[0].buffer, buffer.clone().unwrap());
+    assert!(!inspected.is_summary);
+    assert_eq!(inspected.match_count, inspected.items.len());
 
     criteria.search_in_results = true;
     criteria.search_text = "John".into();
@@ -101,6 +110,146 @@ fn streaming_search_retains_paths_but_releases_full_results_and_can_inspect_on_d
         .unwrap();
     assert_eq!(narrowed.total_file_count, 1);
     assert_eq!(narrowed.match_file_count, 1);
+}
+
+#[test]
+fn summary_search_matches_full_results_for_nested_private_and_meta_values() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("matches.dcm");
+    let mut object = sample_object("Smith^\u{5f20}");
+    object.put(DataElement::new(
+        tags::SPECIFIC_CHARACTER_SET,
+        VR::CS,
+        "ISO_IR 192",
+    ));
+    object.put(DataElement::new(
+        tags::IMAGE_TYPE,
+        VR::CS,
+        PrimitiveValue::Strs(vec!["ORIGINAL".into(), "PRIMARY".into()].into()),
+    ));
+    object.put(DataElement::new(Tag(0x0011, 0x0010), VR::LO, "ACME"));
+    object.put(DataElement::new(Tag(0x0011, 0x1001), VR::LO, "NEEDLE"));
+    object.put(DataElement::new(
+        Tag(0x0011, 0x1013),
+        VR::UN,
+        PrimitiveValue::from(b"NEEDLE\xff".to_vec()),
+    ));
+    let nested = InMemDicomObject::from_element_iter([
+        DataElement::new(tags::PATIENT_ID, VR::LO, "NEEDLE"),
+        DataElement::new(Tag(0x0011, 0x0011), VR::LO, "ACME"),
+        DataElement::new(Tag(0x0011, 0x1101), VR::LO, "needle nested"),
+    ]);
+    object.put(DataElement::new(
+        tags::REFERENCED_STUDY_SEQUENCE,
+        VR::SQ,
+        Value::new_sequence(vec![nested], Length::UNDEFINED),
+    ));
+    write_object(&path, object, uids::EXPLICIT_VR_LITTLE_ENDIAN);
+    write_dicom(&directory.path().join("other.dcm"), "Other");
+    std::fs::write(directory.path().join("invalid.dcm"), b"invalid").unwrap();
+
+    let base = SearchCriteria {
+        search_path: directory.path().into(),
+        search_threads: 2,
+        ..Default::default()
+    };
+    let cases = [
+        (None, None, "", 2, None),
+        (Some(tags::PATIENT_NAME), None, "\u{5f20}", 1, Some(1)),
+        (Some(tags::REFERENCED_STUDY_SEQUENCE), None, "", 1, Some(1)),
+        (Some(tags::REFERENCED_STUDY_SEQUENCE), None, " ", 0, None),
+        (
+            None,
+            Some(PrivateTag::parse("(0011,xx01)", "ACME").unwrap()),
+            "needle",
+            1,
+            Some(2),
+        ),
+        (Some(Tag(0x0011, 0x1013)), None, "needle", 1, Some(1)),
+        (Some(tags::IMAGE_TYPE), None, "primary", 1, Some(1)),
+        (Some(tags::PATIENT_ID), None, "needle", 1, Some(1)),
+        (
+            Some(tags::TRANSFER_SYNTAX_UID),
+            None,
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            2,
+            Some(1),
+        ),
+    ];
+    for (tag, private_tag, text, expected_files, expected_items) in cases {
+        let criteria = SearchCriteria {
+            search_tag: tag,
+            private_tag,
+            search_text: text.into(),
+            ..base.clone()
+        };
+        let full = SearchService::default()
+            .search(&criteria, &CancellationToken::default())
+            .unwrap();
+        let observed = Mutex::new(HashMap::new());
+        let mut service = SearchService::default();
+        let summary = service
+            .search_streaming_with_options(
+                &criteria,
+                &CancellationToken::default(),
+                true,
+                |event| {
+                    if let SearchProgressEvent::FileCompleted {
+                        filename,
+                        result: Some(result),
+                        ..
+                    } = event
+                    {
+                        observed
+                            .lock()
+                            .unwrap()
+                            .insert(filename.to_path_buf(), result.clone());
+                    }
+                },
+            )
+            .unwrap();
+        let observed = observed.into_inner().unwrap();
+        assert_eq!(full.matches.len(), expected_files, "{tag:?} {text:?}");
+        assert_eq!(summary.match_file_count, expected_files);
+        assert_eq!(summary.searched_file_count, full.searched_file_count);
+        assert_eq!(summary.issues.len(), 1);
+        assert_eq!(summary.issues.len(), full.issues.len());
+        assert_eq!(summary.issues[0].path, full.issues[0].path);
+        assert_eq!(summary.issues[0].message, full.issues[0].message);
+        assert_eq!(observed.len(), expected_files);
+        assert_eq!(service.matched_filenames().len(), expected_files);
+        for file in &full.matches {
+            let result = &observed[&file.full_filename];
+            assert!(result.is_summary);
+            assert!(result.items.is_empty());
+            assert!(!file.is_summary);
+            assert_eq!(file.match_count, file.items.len());
+            assert_eq!(result.full_filename, file.full_filename);
+            assert_eq!(result.patient_name, file.patient_name);
+            assert_eq!(result.sop_class_uid, file.sop_class_uid);
+            assert_eq!(result.sop_class_name, file.sop_class_name);
+            assert_eq!(result.match_count, file.items.len());
+            if let Some(expected_items) = expected_items {
+                assert_eq!(result.match_count, expected_items, "{tag:?} {text:?}");
+            }
+        }
+    }
+
+    let observed = Mutex::new(0);
+    SearchService::default()
+        .search_streaming_with_options(&base, &CancellationToken::default(), false, |event| {
+            if let SearchProgressEvent::FileCompleted {
+                result: Some(result),
+                ..
+            } = event
+            {
+                assert!(!result.is_summary);
+                assert_eq!(result.match_count, result.items.len());
+                *observed.lock().unwrap() += 1;
+            }
+        })
+        .unwrap();
+    assert_eq!(observed.into_inner().unwrap(), 2);
 }
 
 #[test]
@@ -341,10 +490,23 @@ fn parallel_callback_cancellation_retains_partial_matches_for_narrowing() {
         ..Default::default()
     };
 
-    for streaming in [false, true] {
+    for mode in ["full", "streaming", "summary"] {
         let token = CancellationToken::default();
         let mut service = SearchService::default();
-        let (reason, searched, matches) = if streaming {
+        let (reason, searched, matches) = if mode == "summary" {
+            let summary = service
+                .search_streaming_with_options(&criteria, &token, true, |event| {
+                    if matches!(event, SearchProgressEvent::FileCompleted { .. }) {
+                        token.cancel();
+                    }
+                })
+                .unwrap();
+            (
+                summary.reason,
+                summary.searched_file_count,
+                summary.match_file_count,
+            )
+        } else if mode == "streaming" {
             let summary = service
                 .search_streaming_with_events(&criteria, &token, |event| {
                     if matches!(event, SearchProgressEvent::FileCompleted { .. }) {

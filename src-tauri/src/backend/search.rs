@@ -149,7 +149,7 @@ fn start_search_impl(
     let callback_batch = Arc::clone(&update_batch);
     std::thread::spawn(move || {
         let outcome =
-            service.search_streaming_with_events(&criteria, &token, |event| match event {
+            service.search_streaming_with_options(&criteria, &token, true, |event| match event {
                 SearchProgressEvent::FileListCompleted(files) => {
                     if let Ok(mut search) = shared.lock()
                         && search.generation == generation
@@ -418,6 +418,7 @@ mod tests {
             assert_eq!(search.searched, 3);
             assert_eq!(search.issues.len(), 1);
             assert_eq!(search.results[0].patient, "Smith^John");
+            assert_eq!(search.results[0].matches, 1);
             assert!(search.paths.is_empty());
             let service = search.service.as_ref().unwrap();
             assert_eq!(service.matched_filenames().len(), search.results.len());
@@ -522,7 +523,7 @@ mod tests {
             ..Default::default()
         };
         let summary = service
-            .search_streaming_with_events(&criteria, &token, |event| {
+            .search_streaming_with_options(&criteria, &token, true, |event| {
                 if matches!(event, SearchProgressEvent::FileCompleted { .. }) {
                     token.cancel();
                 }
@@ -536,7 +537,7 @@ mod tests {
             ..criteria
         };
         let narrowed = service
-            .search_streaming_with_events(&next, &CancellationToken::default(), |_| {})
+            .search_streaming_with_options(&next, &CancellationToken::default(), true, |_| {})
             .unwrap();
         assert_eq!(narrowed.total_file_count, 1);
         assert_eq!(narrowed.match_file_count, 1);

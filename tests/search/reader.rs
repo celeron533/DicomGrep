@@ -68,6 +68,12 @@ fn searches_data_sets_without_file_meta_information() {
     assert!(summary.issues.is_empty(), "{:?}", summary.issues);
     assert_eq!(summary.match_file_count, 3);
 
+    let summary = SearchService::default()
+        .search_streaming_with_options(&criteria, &CancellationToken::default(), true, |_| {})
+        .unwrap();
+    assert!(summary.issues.is_empty(), "{:?}", summary.issues);
+    assert_eq!(summary.match_file_count, 3);
+
     criteria.search_tag = Some(tags::PATIENT_ID);
     criteria.search_text = "NESTED".into();
     assert_eq!(search(&criteria).matches.len(), 3);

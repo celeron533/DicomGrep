@@ -20,12 +20,36 @@ fn matches_tag(criteria: &SearchCriteria, tag: Tag, creator: Option<&str>) -> bo
         })
 }
 
+struct MatchedItems {
+    count: usize,
+    items: Vec<ResultDicomItem>,
+    is_summary: bool,
+}
+
+impl MatchedItems {
+    fn new(is_summary: bool) -> Self {
+        Self {
+            count: 0,
+            items: Vec::new(),
+            is_summary,
+        }
+    }
+
+    fn push(&mut self, item: impl FnOnce() -> ResultDicomItem) {
+        self.count += 1;
+        if !self.is_summary {
+            self.items.push(item());
+        }
+    }
+}
+
 pub(super) fn search_dataset(
     filename: &Path,
     criteria: &SearchCriteria,
     matcher: &ValueMatcher,
     object: &InMemDicomObject,
     meta: Option<&FileMetaTable>,
+    is_summary: bool,
 ) -> Result<Option<ResultDicomFile>, SearchError> {
     let charset = dataset_text_charset(object, None)?;
     let sop_class_uid = read_string(object, tags::SOP_CLASS_UID, charset.as_ref())?;
@@ -39,7 +63,7 @@ pub(super) fn search_dataset(
         .as_deref()
         .and_then(|uid| StandardSopClassDictionary.by_uid(uid))
         .map(|entry| entry.name.to_owned());
-    let mut items = Vec::new();
+    let mut items = MatchedItems::new(is_summary);
     if let Some(meta) = meta {
         for element in meta.to_element_iter() {
             if let Some(value) = element.value().primitive() {
@@ -57,7 +81,8 @@ pub(super) fn search_dataset(
         }
     }
     compare_dataset(object, criteria, matcher, charset.as_ref(), &mut items)?;
-    if items.is_empty() {
+    let match_count = items.count;
+    if match_count == 0 {
         return Ok(None);
     }
     Ok(Some(ResultDicomFile {
@@ -66,7 +91,9 @@ pub(super) fn search_dataset(
         sop_class_uid,
         patient_name: read_string(object, tags::PATIENT_NAME, charset.as_ref())?
             .unwrap_or_default(),
-        items,
+        match_count,
+        is_summary,
+        items: items.items,
     }))
 }
 
@@ -94,7 +121,7 @@ fn compare_dataset(
     criteria: &SearchCriteria,
     matcher: &ValueMatcher,
     inherited_charset: Option<&TextCharsetContext>,
-    results: &mut Vec<ResultDicomItem>,
+    results: &mut MatchedItems,
 ) -> Result<(), SearchError> {
     let charset = dataset_text_charset(dataset, inherited_charset)?;
     for element in dataset {
@@ -115,7 +142,7 @@ fn compare_dataset(
         };
         if let Some(items) = element.value().items() {
             if criteria.search_text.is_empty() && matches_tag(criteria, tag, creator.as_deref()) {
-                results.push(ResultDicomItem {
+                results.push(|| ResultDicomItem {
                     tag,
                     value_string: format!("Count = {}", items.len()),
                     buffer: Vec::new(),
@@ -150,7 +177,7 @@ fn compare_primitive(
     matcher: &ValueMatcher,
     charset: Option<&TextCharsetContext>,
     private_creator: Option<&str>,
-    results: &mut Vec<ResultDicomItem>,
+    results: &mut MatchedItems,
 ) -> Result<(), SearchError> {
     if !matches_tag(criteria, tag, private_creator)
         || matches!(vr, VR::OB | VR::OF | VR::OW)
@@ -158,8 +185,8 @@ fn compare_primitive(
     {
         return Ok(());
     }
-    let (value_string, buffer) = if vr == VR::UN {
-        let bytes = primitive_value_bytes(vr, value);
+    if vr == VR::UN {
+        let bytes = value.to_bytes();
         let un_value = if bytes.len() > 1 {
             bytes
                 .iter()
@@ -177,28 +204,42 @@ fn compare_primitive(
         if !matcher.matches_str(&un_value) {
             return Ok(());
         }
-        (un_value, bytes)
+        results.push(|| ResultDicomItem {
+            tag,
+            value_string: un_value,
+            buffer: bytes.into_owned(),
+            detected_vr: vr,
+            private_creator: private_creator.map(str::to_owned),
+        });
     } else if let Some(charset) = charset.filter(|_| is_charset_sensitive_vr(vr)) {
         let raw = value.to_str();
         let decoded = decode_declared_text(&raw, charset)?;
         if !matcher.matches_components(&decoded) {
             return Ok(());
         }
-        (decoded.clone(), decoded.as_bytes().to_vec())
+        results.push(|| {
+            let buffer = decoded.as_bytes().to_vec();
+            ResultDicomItem {
+                tag,
+                value_string: decoded,
+                buffer,
+                detected_vr: vr,
+                private_creator: private_creator.map(str::to_owned),
+            }
+        });
     } else {
-        let values = value.to_multi_str().into_owned();
+        let values = value.to_multi_str();
         if !matcher.matches(&values) {
             return Ok(());
         }
-        (values.join("\\"), primitive_value_bytes(vr, value))
-    };
-    results.push(ResultDicomItem {
-        tag,
-        value_string,
-        buffer,
-        detected_vr: vr,
-        private_creator: private_creator.map(str::to_owned),
-    });
+        results.push(|| ResultDicomItem {
+            tag,
+            value_string: values.join("\\"),
+            buffer: primitive_value_bytes(vr, value),
+            detected_vr: vr,
+            private_creator: private_creator.map(str::to_owned),
+        });
+    }
     Ok(())
 }
 
@@ -214,4 +255,18 @@ fn primitive_value_bytes(vr: VR, value: &PrimitiveValue) -> Vec<u8> {
         return bytes;
     }
     value.to_bytes().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_counts_matches_without_constructing_details() {
+        let mut matches = MatchedItems::new(true);
+        matches.push(|| panic!("summary search must not construct an item"));
+        matches.push(|| panic!("summary search must not construct an item"));
+        assert_eq!(matches.count, 2);
+        assert!(matches.items.is_empty());
+    }
 }

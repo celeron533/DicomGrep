@@ -48,6 +48,11 @@ pub struct ResultDicomFile {
     pub sop_class_name: Option<String>,
     pub sop_class_uid: Option<String>,
     pub patient_name: String,
+    /// Number of matching elements, including sequence matches.
+    pub match_count: usize,
+    /// Whether matching item details were omitted.
+    pub is_summary: bool,
+    /// Empty for summaries; otherwise contains all `match_count` matching items.
     pub items: Vec<ResultDicomItem>,
 }
 
@@ -201,7 +206,7 @@ impl SearchService {
     ) -> Result<Option<ResultDicomFile>, SearchError> {
         validate_tag_selector(criteria)?;
         let matcher = ValueMatcher::new(criteria)?;
-        search_file(filename, criteria, &matcher)
+        search_file(filename, criteria, &matcher, false)
     }
 
     pub fn search(
@@ -229,9 +234,8 @@ impl SearchService {
         let (searched_file_count, _) = process_files(
             pool,
             &filenames,
-            criteria,
-            &matcher,
             cancellation,
+            |filename| search_file(filename, criteria, &matcher, false),
             |filename| notify(SearchEvent::LoadDicomFile(filename)),
             |index, filename, result, issue, searched_file_count, match_file_count| {
                 notify(SearchEvent::FileCompleted {
@@ -279,6 +283,17 @@ impl SearchService {
         cancellation: &CancellationToken,
         notify: impl Fn(SearchProgressEvent<'_>) + Sync,
     ) -> Result<SearchSummary, SearchError> {
+        self.search_streaming_with_options(criteria, cancellation, false, notify)
+    }
+
+    /// If `is_summary` is true, omit item details; use `inspect_file` to retrieve them.
+    pub fn search_streaming_with_options(
+        &mut self,
+        criteria: &SearchCriteria,
+        cancellation: &CancellationToken,
+        is_summary: bool,
+        notify: impl Fn(SearchProgressEvent<'_>) + Sync,
+    ) -> Result<SearchSummary, SearchError> {
         let PreparedSearch {
             pool,
             matcher,
@@ -292,9 +307,8 @@ impl SearchService {
         let (searched_file_count, match_file_count) = process_files(
             pool,
             &filenames,
-            criteria,
-            &matcher,
             cancellation,
+            |filename| search_file(filename, criteria, &matcher, is_summary),
             |filename| notify(SearchProgressEvent::LoadDicomFile(filename)),
             |_, filename, result, issue, searched_file_count, match_file_count| {
                 if result.is_some() {
@@ -339,9 +353,8 @@ struct FileCompletion<'a> {
 fn process_files(
     pool: &rayon::ThreadPool,
     filenames: &[PathBuf],
-    criteria: &SearchCriteria,
-    matcher: &ValueMatcher,
     cancellation: &CancellationToken,
+    read_file: impl Fn(&Path) -> Result<Option<ResultDicomFile>, SearchError> + Sync,
     notify_load: impl Fn(&Path) + Sync,
     mut notify_complete: impl FnMut(
         usize,
@@ -389,7 +402,7 @@ fn process_files(
                         return;
                     }
                     notify_load(filename);
-                    let (result, issue) = match search_file(filename, criteria, matcher) {
+                    let (result, issue) = match read_file(filename) {
                         Ok(result) => (result, None),
                         Err(error) => (
                             None,
