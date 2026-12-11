@@ -94,6 +94,15 @@ By default, the search matches `*.dcm` files and ignores case. See
    **Search in Results** narrows the current result set; **Cancel** stops the
    search and retains completed results.
 
+In **Regex** mode, the value is checked as you type using the same Rust regex
+rules as search. Invalid expressions are marked beside the value field and
+cannot be submitted. Empty or whitespace-only values still disable value
+filtering. If validation is pending or unavailable, search remains available
+and checks the expression before changing the current results.
+
+If a background search panics and unwinds, the GUI reports the failure and
+discards its partial results. A new search can then be started.
+
 The GUI also supports sorting results, exporting matching filenames, resizing
 panes and table columns, and opening a matching file's context menu for file
 and folder actions. Export rereads matching files; inaccessible or changed
@@ -116,7 +125,10 @@ from Help. Its **Check for updates** button checks the latest stable GitHub
 Release and offers a link when a newer version is available; it does not
 download or install updates.
 
-The View menu includes language, theme, and font-size choices. Language follows
+The View menu includes language, theme, and font-size choices. The manually
+selected **High contrast** theme uses a dark, high-contrast palette; when the
+operating system forces its own colors, those system colors take precedence.
+Native menus and title bars remain subject to the operating system. Language follows
 the system by default; English and Simplified Chinese are available. Manual
 choices and search fields are saved in `settings.toml` beside the executable.
 The settings file also contains the most recent 10 distinct searches. **Search
@@ -443,14 +455,26 @@ let narrowed = service.search(&criteria, &CancellationToken::default())?;
 from another thread to stop scanning or prevent additional files from starting.
 An in-progress file read/match is allowed to finish, as in the C# implementation.
 Use a fresh token for each new search. A cancelled search retains its partial
-matches for a subsequent search within results.
+matches for a subsequent search within results. A `SearchService` reuses its
+worker pool across searches until the effective thread count changes or the
+service is dropped.
 
 `search_with_events` accepts an `Fn(SearchEvent) + Sync` callback for file
 lists, file loads, per-file completion counts, and the final report. Load
 callbacks can run concurrently on worker threads; completion callbacks are
-serialized. Keep callbacks short and nonblocking. Results and errors are
+serialized on a separate dispatcher thread. Completed files wait in a bounded
+queue, so slow callbacks eventually apply backpressure. In parallel searches,
+files already in progress or queued when cancellation is requested may still
+complete. Keep callbacks short and nonblocking. Results and errors are
 borrowed during callbacks; clone them when needed beyond the callback. No UI
 framework is required.
+
+`search_streaming_with_options` accepts an `is_summary` flag. When true, each
+matching file has an empty `items` list and its `match_count` reports the number
+of matches, without constructing item details. Use `inspect_file` to read
+details on demand; the file may have changed since the search. With the flag
+set to false, or with `search_streaming_with_events`, `items` contains all
+matches and `match_count` equals its length.
 
 ### Behavior Preserved
 
@@ -461,6 +485,10 @@ framework is required.
 - Exact SOP Class UID and Tag filters, combined with value matching using AND.
 - A blank SOP filter is ignored. As in C#, a missing Dataset SOP Class UID does
   not trigger rejection by the SOP filter.
+- When a SOP filter is specified, files with a nonmatching Dataset SOP Class UID
+  are rejected before the rest of the Dataset is read. Errors later in those
+  files may therefore not be reported; this early check assumes standard Tag
+  ordering and may behave differently for out-of-order or duplicate Tags.
 - Search both file meta information and the Dataset, recursively entering SQ
   items even when the parent sequence Tag does not match the requested Tag.
 - With an empty search text, matching SQ elements report `Count = N`; an SQ's
@@ -477,9 +505,9 @@ framework is required.
   the pattern; it is not a word-boundary search.
 - An all-whitespace search text disables primitive value filtering; unlike an
   empty string, it does not cause SQ count entries to be returned.
-- Bad files and inaccessible paths appear in `SearchReport.issues` without
-  aborting other files. Matching filenames are retained by the service for
-  `search_in_results`; complete results are owned by the returned report.
+- Detected bad files and inaccessible paths appear in `SearchReport.issues`
+  without aborting other files. Matching filenames are retained by the service
+  for `search_in_results`; complete results are owned by the returned report.
 
 ### Explicit Compatibility Limits
 
@@ -490,10 +518,9 @@ framework is required.
 - The result `buffer` contains the decoded primitive's bytes from DICOM-rs:
   text is UTF-8 and binary numbers use native byte order. It is not guaranteed
   to be the original on-disk byte sequence or original character encoding.
-- The straightforward reader currently loads the complete file into memory,
-  including pixel data, without decoding pixels. It does not reproduce
-  fo-dicom's lazy large-value loading. No streaming/performance work is
-  included.
+- Files not rejected by the SOP prefilter are loaded completely into memory,
+  including pixel data, without decoding pixels. This does not reproduce
+  fo-dicom's lazy large-value loading.
 - Supported transfer syntaxes and character sets depend on DICOM-rs. Tests
   cover explicit/implicit little endian, explicit big endian, deflated
   explicit little endian, and UTF-8 text; exhaustive fo-dicom parity is not
@@ -511,13 +538,18 @@ framework is required.
 
 - `src/criteria.rs`: C# `SearchCriteria`, `MatchPatternEnum`, `CompareString`.
 - `src/search.rs`: C# `SearchService`, result entities, cancellation, and events.
+- `src/search/reader.rs`: DICOM file reading and transfer-syntax detection.
+- `src/search/dataset.rs`: recursive dataset and value matching.
+- `src/search/charset.rs`: DICOM character-set handling and text decoding.
+- `src/search/value.rs`: primitive value reinterpretation.
 - `src/main.rs`: C# CLI search arguments and command dispatch.
 - `src-tauri/`: independent Tauri desktop executable and configuration.
+- `src-tauri/src/backend/`: desktop settings, search, dictionary, export, and system commands.
 - `ui/`: Vue desktop interface.
 - `src/dictionary.rs`: custom Tag dictionaries, templates, and lookup.
 - `src/lookup.rs`: offline CLI dictionary listing.
 - `data/*.csv`: generated standard dictionary records.
 - `data/metadata.json`: dictionary edition, generation time, and XML source.
 - `scripts/update-dictionaries.mjs`: reproducible dictionary data generation.
-- `tests/search.rs`: synthetic DICOM fixtures and end-to-end search tests.
+- `tests/search/`: synthetic DICOM fixtures and search, decoding, and CLI tests.
 - `examples/search.rs`: minimal library invocation separate from the CLI.

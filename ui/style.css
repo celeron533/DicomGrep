@@ -42,8 +42,27 @@
   --progress-unmatched: #b9ddff;
   --progress-matched: #2875cd;
 }
+:root[data-theme="high-contrast"] {
+  color-scheme: dark;
+  --background: #000000;
+  --surface: #000000;
+  --surface-muted: #000000;
+  --control: #000000;
+  --control-hover: #333333;
+  --text: #ffffff;
+  --muted: #dddddd;
+  --border: #ffffff;
+  --accent: #ffff00;
+  --selected: #ffff00;
+  --selected-text: #000000;
+  --error-bg: #000000;
+  --error-text: #ffbaba;
+  --progress-track: #000000;
+  --progress-unmatched: #777777;
+  --progress-matched: #ffff00;
+}
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]):not([data-theme="high-contrast"]) {
     color-scheme: dark;
     --background: #1c222b;
     --surface: #252d38;
@@ -109,6 +128,8 @@ p { margin: 7px 0; }
 .splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .criteria > label:not(.check):not(.inline-field) { display: block; margin: 8px 0 3px; }
 .criteria > input { width: 100%; }
+.criteria > input[aria-invalid="true"] { border-color: var(--error-text); }
+.field-error { color: var(--error-text); overflow-wrap: anywhere; }
 .field-with-button { display: flex; gap: 4px; }
 .field-with-button input { flex: 1; width: 0; }
 .field-with-button button { width: 30px; }
@@ -138,6 +159,7 @@ th { position: sticky; top: 0; z-index: 1; background: var(--surface-muted); pad
 tbody tr.selected { color: var(--selected-text); background: var(--selected); }
 tbody tr:focus { color: var(--selected-text); background: var(--selected); }
 tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+:root[data-theme="high-contrast"] tbody tr:focus-visible { outline-color: var(--selected-text); }
 .files-table { min-width: 900px; }
 .files-table th:nth-child(1) { width: 200px; }
 .files-table th:nth-child(2) { width: 120px; }

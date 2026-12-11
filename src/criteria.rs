@@ -88,6 +88,13 @@ impl Default for SearchCriteria {
     }
 }
 
+impl SearchCriteria {
+    /// Validate the search value using the same options as a search.
+    pub fn validate_search_text(&self) -> Result<(), regex::Error> {
+        ValueMatcher::new(self).map(|_| ())
+    }
+}
+
 pub(crate) struct ValueMatcher(Option<Regex>);
 
 impl ValueMatcher {
@@ -237,5 +244,30 @@ mod tests {
             ..Default::default()
         };
         assert!(ValueMatcher::new(&criteria).is_err());
+    }
+
+    #[test]
+    fn search_text_validation_uses_search_matching_rules() {
+        for (text, whole_word, case_sensitive, valid) in [
+            ("", false, false, true),
+            ("  ", true, true, true),
+            (r"^\p{Greek}+$", true, false, true),
+            (r"(?=a)", false, false, false),
+            ("[", true, true, false),
+        ] {
+            let criteria = SearchCriteria {
+                search_text: text.into(),
+                match_pattern: MatchPattern::Regex,
+                whole_word,
+                case_sensitive,
+                ..Default::default()
+            };
+            assert_eq!(criteria.validate_search_text().is_ok(), valid, "{text:?}");
+            assert_eq!(
+                criteria.validate_search_text().is_ok(),
+                ValueMatcher::new(&criteria).is_ok(),
+                "{text:?}"
+            );
+        }
     }
 }

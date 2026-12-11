@@ -11,7 +11,7 @@ import RecentSearches from "./RecentSearches.vue";
 import { vResizableColumns } from "./resizableColumns";
 
 type DialogKind = "tag" | "sop" | "details" | "about";
-type ThemePreference = "system" | "light" | "dark";
+type ThemePreference = "system" | "light" | "dark" | "high-contrast";
 type FontSize = "small" | "default" | "large" | "extra-large";
 type History = { search_path: string; file_types: string; sop_class_uid: string; tag: string; private_creator: string; value: string };
 type Settings = History & {
@@ -22,7 +22,7 @@ type FileRow = { id: number; filename: string; directory: string; full_path: str
 type Item = { tag: string; value: string; buffer: number[]; name: string; keyword: string; vr: string; detected_vr: string; vm: string; retired: boolean; private: boolean; private_creator: string | null };
 type TagEntry = { Tag: string; Name: string; Keyword: string; VR: string; VM: string; IsRetired: boolean; PrivateCreator?: string | null };
 type UidEntry = { UID: string; Name: string; Keyword: string; Type: string; IsRetired: boolean };
-type Snapshot = { generation: number; working: boolean; total: number; searched: number; matches: number; current: string; status: string; issues: string[]; results: FileRow[] };
+type Snapshot = { generation: number; working: boolean; total: number; searched: number; matches: number; current: string; status: string; issue_count: number; issues: string[]; results: FileRow[] };
 type ExportProgress = { phase: "started"; total: number } | { phase: "processing"; completed: number; total: number } | { phase: "saving"; total: number };
 type ExportResult = { status: "saved"; path: string } | { status: "cancelled" | "dismissed" };
 type ExportSession = { id: string; phase: "choosing" | "processing" | "saving"; completed: number; total: number; cancelling: boolean; cancelError: unknown | null; cancelOnStart: boolean };
@@ -101,7 +101,7 @@ const dictionaryWarnings = ref<string[]>([]);
 const resultPage = ref(0);
 const sortKey = ref<keyof FileRow | null>(null);
 const descending = ref(false);
-const state = reactive({ generation: 0, working: false, total: 0, searched: 0, matches: 0, current: "", status: "Ready", issues: [] as string[] });
+const state = reactive({ generation: 0, working: false, total: 0, searched: 0, matches: 0, current: "", status: "Ready", issue_count: 0, issues: [] as string[] });
 const cancelRequested = ref(false);
 const searchProgress = computed(() => {
   if (state.total === 0) return { matched: 0, unmatched: 0 };
@@ -112,6 +112,8 @@ const searchProgress = computed(() => {
 });
 const error = ref<{ key: MessageKey; cause?: unknown } | null>(null);
 const launching = ref(false);
+const regexValidation = ref<"idle" | "pending" | "valid" | "invalid" | "unavailable">("idle");
+const regexValidationFailure = ref<unknown>(null);
 const memory = ref<number | null>(null);
 const memoryError = ref<unknown>(null);
 const maxThreads = Math.max(1, navigator.hardwareConcurrency || 1);
@@ -199,7 +201,7 @@ function synchronizeLanguage() {
   if (!isTauri() || !languageReady) return;
   const labels = {
     file: t("file"), view: t("view"), help: t("help"), theme: t("theme"), language: t("language"),
-    system: t("system"), english: t("english"), chinese: t("chinese"), light: t("light"), dark: t("dark"),
+    system: t("system"), english: t("english"), chinese: t("chinese"), light: t("light"), dark: t("dark"), highContrast: t("highContrast"),
     fontSize: t("fontSize"), small: t("small"), fontDefault: t("fontDefault"), large: t("large"), extraLarge: t("extraLarge"),
     exportResults: t("exportResults"), exit: t("exit"), about: t("about"),
   };
@@ -323,6 +325,34 @@ watch(form, () => {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => void saveSettings(), 400);
 }, { deep: true });
+
+watch(
+  [() => form.pattern, () => form.value, () => form.case_sensitive, () => form.whole_word],
+  ([pattern, value, caseSensitive, wholeWord], _, onCleanup) => {
+    regexValidation.value = "idle";
+    regexValidationFailure.value = null;
+    if (pattern !== "Regex" || value.length === 0) return;
+    regexValidation.value = "pending";
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (!isTauri()) {
+        if (!cancelled) regexValidation.value = "unavailable";
+        return;
+      }
+      try {
+        const valid = await invoke<boolean>("validate_search_regex", { value, caseSensitive, wholeWord });
+        if (!cancelled) regexValidation.value = valid ? "valid" : "invalid";
+      } catch (cause) {
+        if (!cancelled) {
+          regexValidationFailure.value = cause;
+          regexValidation.value = "unavailable";
+        }
+      }
+    }, 200);
+    onCleanup(() => { cancelled = true; window.clearTimeout(timer); });
+  },
+  { immediate: true, flush: "sync" },
+);
 
 async function openDialog(kind: DialogKind) {
   if (exportSession.value || closing) return;
@@ -581,7 +611,9 @@ async function updateExportMenu(enabled: boolean) {
 async function refreshSearch() {
   if (disposed) return;
   try {
-    const snapshot = await invoke<Snapshot>("search_snapshot", { offset: rows.value.length });
+    const snapshot = await invoke<Snapshot>("search_snapshot", {
+      generation: state.generation, offset: rows.value.length, issueOffset: state.issues.length,
+    });
     if (snapshot.generation !== state.generation) {
       sortKey.value = null;
       descending.value = false;
@@ -591,18 +623,17 @@ async function refreshSearch() {
       details.value = [];
       detailRequest++;
       state.generation = snapshot.generation;
-      if (snapshot.results.length && snapshot.results[0]?.id !== 0) {
-        pollTimer = window.setTimeout(() => void refreshSearch(), 50);
-        return;
-      }
+      state.issues = [];
     }
     Object.assign(state, { working: snapshot.working, total: snapshot.total, searched: snapshot.searched,
-      matches: snapshot.matches, current: snapshot.current, status: snapshot.status, issues: snapshot.issues });
+      matches: snapshot.matches, current: snapshot.current, status: snapshot.status, issue_count: snapshot.issue_count });
     if (!snapshot.working) cancelRequested.value = false;
     rows.value.push(...snapshot.results);
+    state.issues.push(...snapshot.issues);
     if (!selected.value && rows.value.length) void selectFile(rows.value[0]!);
     await updateExportMenu(!state.working && state.matches > 0 && !exportSession.value);
-    pollTimer = window.setTimeout(() => void refreshSearch(), rows.value.length < state.matches ? 50 : state.working ? 250 : 500);
+    pollTimer = window.setTimeout(() => void refreshSearch(),
+      rows.value.length < state.matches || state.issues.length < state.issue_count ? 50 : state.working ? 250 : 500);
   } catch (cause) {
     showError("errorSearchUpdate", cause);
     pollTimer = window.setTimeout(() => void refreshSearch(), 2000);
@@ -610,22 +641,34 @@ async function refreshSearch() {
 }
 
 async function startSearch(inResults: boolean) {
-  if (launching.value || exportSession.value) return;
+  if (launching.value || exportSession.value || regexValidation.value === "invalid") return;
   cancelRequested.value = false;
   launching.value = true;
   error.value = null;
+  const searchSettings = snapshotSettings();
   try {
-    const settings = await invoke<Settings>("start_search", { settings: snapshotSettings(), inResults });
+    const settings = await invoke<Settings>("start_search", { settings: searchSettings, inResults });
     form.history = settings.history.map(entry => ({ ...entry, private_creator: entry.private_creator ?? "" }));
     await saveSettings();
-  } catch (cause) { showError("errorStartSearch", cause); }
+  } catch (cause) {
+    if (cause === "invalid_search_regex") {
+      if (form.pattern === "Regex" && form.value === searchSettings.value
+        && form.case_sensitive === searchSettings.case_sensitive && form.whole_word === searchSettings.whole_word) {
+        regexValidation.value = "invalid";
+      } else {
+        showError("errorInvalidRegex");
+      }
+    } else {
+      showError("errorStartSearch", cause);
+    }
+  }
   finally { launching.value = false; }
 }
 function searchFromCriteria(event: KeyboardEvent) {
   const target = event.target;
   if (!(target instanceof HTMLInputElement) || target.type !== "text") return;
   event.preventDefault();
-  if (launching.value || state.working || !isTauri()) return;
+  if (launching.value || state.working || !isTauri() || regexValidation.value === "invalid") return;
   void startSearch(false);
 }
 async function cancelSearch() {
@@ -832,11 +875,17 @@ onBeforeUnmount(() => {
         <label for="dicom-tag">{{ t("dicomTag") }}</label>
         <div class="field-with-button"><input id="dicom-tag" v-model="form.tag"><button :aria-label="t('tagDictionary')" @click="openDialog('tag')">...</button></div>
         <label for="private-creator">{{ t("privateCreator") }}</label><input id="private-creator" v-model="form.private_creator">
-        <label for="tag-value">{{ t("tagValue") }}</label><input id="tag-value" v-model="form.value">
+        <label for="tag-value">{{ t("tagValue") }}</label>
+        <input id="tag-value" v-model="form.value" :aria-invalid="regexValidation === 'invalid' ? 'true' : undefined"
+               :aria-describedby="regexValidation === 'invalid' || regexValidation === 'unavailable' ? 'regex-validation-message' : undefined">
+        <p v-if="regexValidation === 'invalid'" id="regex-validation-message" class="field-error" role="alert">{{ t("errorInvalidRegex") }}</p>
+        <p v-else-if="regexValidation === 'unavailable'" id="regex-validation-message" class="field-error" role="alert">
+          {{ t("errorRegexValidation") }}<template v-if="regexValidationFailure !== null">: {{ String(regexValidationFailure) }}</template>
+        </p>
         <RecentSearches :entries="recentSearchLabels" :label="t('recentSearches')" @select="applyHistory" />
         <div class="button-row">
-          <button :disabled="launching || state.working || !isTauri()" @click="startSearch(false)">{{ t("search") }}</button>
-          <button :disabled="launching || state.working || !state.matches" @click="startSearch(true)">{{ t("searchInResults") }}</button>
+          <button :disabled="launching || state.working || !isTauri() || regexValidation === 'invalid'" @click="startSearch(false)">{{ t("search") }}</button>
+          <button :disabled="launching || state.working || !state.matches || regexValidation === 'invalid'" @click="startSearch(true)">{{ t("searchInResults") }}</button>
           <button :disabled="!state.working || cancelRequested" @click="cancelSearch">{{ t("cancel") }}</button>
         </div>
         <label class="check"><input v-model="form.case_sensitive" type="checkbox"> {{ t("caseSensitive") }}</label>
@@ -891,7 +940,7 @@ onBeforeUnmount(() => {
         </div></section>
       </section>
     </main>
-    <details v-if="state.issues.length" class="issues"><summary>{{ t("searchIssues", { count: state.issues.length }) }}</summary><div v-for="(issue, index) in state.issues" :key="index">{{ issue }}</div></details>
+    <details v-if="state.issue_count" class="issues"><summary>{{ t("searchIssues", { count: state.issue_count }) }}</summary><div v-for="(issue, index) in state.issues" :key="index">{{ issue }}</div></details>
     <section v-if="dictionaryWarnings.length" class="issues" role="status" aria-live="polite">
       <strong>{{ t("dictionaryWarnings") }}</strong>
       <div v-for="(warning, index) in dictionaryWarnings" :key="index">
