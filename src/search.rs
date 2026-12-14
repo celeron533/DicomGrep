@@ -3,9 +3,12 @@ mod dataset;
 mod reader;
 mod value;
 
-use self::reader::search_file;
+use self::reader::{search_file, search_file_expression};
 pub use self::value::reinterpret_value;
-use crate::{SearchCriteria, criteria::ValueMatcher};
+use crate::{
+    SearchCriteria, TagCondition, TagExpression, TagSelector,
+    criteria::{PrivateTag, ValueMatcher},
+};
 use dicom_core::{Tag, VR};
 use glob::{MatchOptions, Pattern};
 use rayon::prelude::*;
@@ -131,6 +134,8 @@ pub enum SearchError {
     TextDecode(String),
     #[error("invalid Tag selector: {0}")]
     InvalidTagSelector(String),
+    #[error("invalid Tag expression: {0}")]
+    InvalidExpression(String),
 }
 
 #[derive(Debug, Default)]
@@ -147,19 +152,117 @@ struct SearchPool {
 
 struct PreparedSearch<'a> {
     pool: &'a rayon::ThreadPool,
-    matcher: ValueMatcher,
     filenames: Vec<PathBuf>,
     issues: Vec<SearchIssue>,
 }
 
+struct CompiledTagCondition {
+    selector: TagSelector,
+    matcher: ValueMatcher,
+    matches_sequence: bool,
+}
+
+struct CompiledTagExpression<'a> {
+    expression: &'a TagExpression,
+    conditions: Vec<CompiledTagCondition>,
+}
+
+impl<'a> CompiledTagExpression<'a> {
+    fn new(expression: &'a TagExpression, criteria: &SearchCriteria) -> Result<Self, SearchError> {
+        fn compile_conditions(
+            expression: &TagExpression,
+            criteria: &SearchCriteria,
+            conditions: &mut Vec<CompiledTagCondition>,
+        ) -> Result<(), SearchError> {
+            match expression {
+                TagExpression::Condition(TagCondition { selector, value }) => {
+                    validate_selector(selector)?;
+                    conditions.push(CompiledTagCondition {
+                        selector: selector.clone(),
+                        matcher: ValueMatcher::with_text(criteria, value)?,
+                        matches_sequence: value.is_empty(),
+                    });
+                }
+                TagExpression::And(children) | TagExpression::Or(children) => {
+                    if children.is_empty() {
+                        return Err(SearchError::InvalidExpression(
+                            "AND/OR groups must contain at least one condition".into(),
+                        ));
+                    }
+                    for child in children {
+                        compile_conditions(child, criteria, conditions)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn validate_selector(selector: &TagSelector) -> Result<(), SearchError> {
+            if let TagSelector::Private(PrivateTag { group, creator, .. }) = selector
+                && (group % 2 == 0 || creator.trim().is_empty())
+            {
+                return Err(SearchError::InvalidTagSelector(
+                    "private selector requires an odd group and a creator".into(),
+                ));
+            }
+            Ok(())
+        }
+
+        let mut conditions = Vec::new();
+        compile_conditions(expression, criteria, &mut conditions)?;
+        Ok(Self {
+            expression,
+            conditions,
+        })
+    }
+
+    fn matches(&self, matched: &[bool]) -> bool {
+        fn evaluate(expression: &TagExpression, matched: &[bool], cursor: &mut usize) -> bool {
+            match expression {
+                TagExpression::Condition(_) => {
+                    let result = matched[*cursor];
+                    *cursor += 1;
+                    result
+                }
+                TagExpression::And(children) => {
+                    let mut result = true;
+                    for child in children {
+                        result &= evaluate(child, matched, cursor);
+                    }
+                    result
+                }
+                TagExpression::Or(children) => {
+                    let mut result = false;
+                    for child in children {
+                        result |= evaluate(child, matched, cursor);
+                    }
+                    result
+                }
+            }
+        }
+
+        let mut cursor = 0;
+        evaluate(self.expression, matched, &mut cursor)
+    }
+}
+
 impl SearchService {
+    pub fn validate_expression(
+        criteria: &SearchCriteria,
+        expression: &TagExpression,
+    ) -> Result<(), SearchError> {
+        CompiledTagExpression::new(expression, criteria).map(|_| ())
+    }
+
     fn prepare_search(
         &mut self,
         criteria: &SearchCriteria,
         cancellation: &CancellationToken,
+        validate_legacy_selector: bool,
     ) -> Result<PreparedSearch<'_>, SearchError> {
-        validate_tag_selector(criteria)?;
-        let matcher = ValueMatcher::new(criteria)?;
+        if validate_legacy_selector {
+            validate_tag_selector(criteria)?;
+        }
         let pattern = Pattern::new(&criteria.file_types)?;
         let threads = if criteria.search_threads == 0 {
             std::thread::available_parallelism().map_or(1, usize::from)
@@ -189,7 +292,6 @@ impl SearchService {
                 .as_ref()
                 .expect("search pool was initialized")
                 .pool,
-            matcher,
             filenames,
             issues,
         })
@@ -209,6 +311,15 @@ impl SearchService {
         search_file(filename, criteria, &matcher, false)
     }
 
+    pub fn inspect_file_expression(
+        criteria: &SearchCriteria,
+        expression: &TagExpression,
+        filename: &Path,
+    ) -> Result<Option<ResultDicomFile>, SearchError> {
+        let matcher = CompiledTagExpression::new(expression, criteria)?;
+        search_file_expression(filename, criteria, &matcher, false)
+    }
+
     pub fn search(
         &mut self,
         criteria: &SearchCriteria,
@@ -223,19 +334,62 @@ impl SearchService {
         cancellation: &CancellationToken,
         notify: impl Fn(SearchEvent<'_>) + Sync,
     ) -> Result<SearchReport, SearchError> {
+        let matcher = ValueMatcher::new(criteria)?;
+        self.search_with_events_using(
+            criteria,
+            cancellation,
+            true,
+            |filename| search_file(filename, criteria, &matcher, false),
+            notify,
+        )
+    }
+
+    pub fn search_expression(
+        &mut self,
+        criteria: &SearchCriteria,
+        expression: &TagExpression,
+        cancellation: &CancellationToken,
+    ) -> Result<SearchReport, SearchError> {
+        self.search_expression_with_events(criteria, expression, cancellation, |_| {})
+    }
+
+    pub fn search_expression_with_events(
+        &mut self,
+        criteria: &SearchCriteria,
+        expression: &TagExpression,
+        cancellation: &CancellationToken,
+        notify: impl Fn(SearchEvent<'_>) + Sync,
+    ) -> Result<SearchReport, SearchError> {
+        let matcher = CompiledTagExpression::new(expression, criteria)?;
+        self.search_with_events_using(
+            criteria,
+            cancellation,
+            false,
+            |filename| search_file_expression(filename, criteria, &matcher, false),
+            notify,
+        )
+    }
+
+    fn search_with_events_using(
+        &mut self,
+        criteria: &SearchCriteria,
+        cancellation: &CancellationToken,
+        validate_legacy_selector: bool,
+        read_file: impl Fn(&Path) -> Result<Option<ResultDicomFile>, SearchError> + Sync,
+        notify: impl Fn(SearchEvent<'_>) + Sync,
+    ) -> Result<SearchReport, SearchError> {
         let PreparedSearch {
             pool,
-            matcher,
             filenames,
             mut issues,
-        } = self.prepare_search(criteria, cancellation)?;
+        } = self.prepare_search(criteria, cancellation, validate_legacy_selector)?;
         notify(SearchEvent::FileListCompleted(&filenames));
         let mut outcomes = Vec::new();
         let (searched_file_count, _) = process_files(
             pool,
             &filenames,
             cancellation,
-            |filename| search_file(filename, criteria, &matcher, false),
+            read_file,
             |filename| notify(SearchEvent::LoadDicomFile(filename)),
             |index, filename, result, issue, searched_file_count, match_file_count| {
                 notify(SearchEvent::FileCompleted {
@@ -286,6 +440,22 @@ impl SearchService {
         self.search_streaming_with_options(criteria, cancellation, false, notify)
     }
 
+    pub fn search_expression_streaming_with_events(
+        &mut self,
+        criteria: &SearchCriteria,
+        expression: &TagExpression,
+        cancellation: &CancellationToken,
+        notify: impl Fn(SearchProgressEvent<'_>) + Sync,
+    ) -> Result<SearchSummary, SearchError> {
+        self.search_expression_streaming_with_options(
+            criteria,
+            expression,
+            cancellation,
+            false,
+            notify,
+        )
+    }
+
     /// If `is_summary` is true, omit item details; use `inspect_file` to retrieve them.
     pub fn search_streaming_with_options(
         &mut self,
@@ -294,12 +464,47 @@ impl SearchService {
         is_summary: bool,
         notify: impl Fn(SearchProgressEvent<'_>) + Sync,
     ) -> Result<SearchSummary, SearchError> {
+        let matcher = ValueMatcher::new(criteria)?;
+        self.search_streaming_with_options_using(
+            criteria,
+            cancellation,
+            true,
+            |filename| search_file(filename, criteria, &matcher, is_summary),
+            notify,
+        )
+    }
+
+    pub fn search_expression_streaming_with_options(
+        &mut self,
+        criteria: &SearchCriteria,
+        expression: &TagExpression,
+        cancellation: &CancellationToken,
+        is_summary: bool,
+        notify: impl Fn(SearchProgressEvent<'_>) + Sync,
+    ) -> Result<SearchSummary, SearchError> {
+        let matcher = CompiledTagExpression::new(expression, criteria)?;
+        self.search_streaming_with_options_using(
+            criteria,
+            cancellation,
+            false,
+            |filename| search_file_expression(filename, criteria, &matcher, is_summary),
+            notify,
+        )
+    }
+
+    fn search_streaming_with_options_using(
+        &mut self,
+        criteria: &SearchCriteria,
+        cancellation: &CancellationToken,
+        validate_legacy_selector: bool,
+        read_file: impl Fn(&Path) -> Result<Option<ResultDicomFile>, SearchError> + Sync,
+        notify: impl Fn(SearchProgressEvent<'_>) + Sync,
+    ) -> Result<SearchSummary, SearchError> {
         let PreparedSearch {
             pool,
-            matcher,
             filenames,
             mut issues,
-        } = self.prepare_search(criteria, cancellation)?;
+        } = self.prepare_search(criteria, cancellation, validate_legacy_selector)?;
         notify(SearchProgressEvent::FileListCompleted(&filenames));
 
         let mut match_filenames = Vec::new();
@@ -308,7 +513,7 @@ impl SearchService {
             pool,
             &filenames,
             cancellation,
-            |filename| search_file(filename, criteria, &matcher, is_summary),
+            read_file,
             |filename| notify(SearchProgressEvent::LoadDicomFile(filename)),
             |_, filename, result, issue, searched_file_count, match_file_count| {
                 if result.is_some() {

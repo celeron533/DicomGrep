@@ -310,6 +310,7 @@ fn main() {
             backend::settings::load_settings,
             backend::settings::save_settings,
             backend::search::validate_search_regex,
+            backend::search::validate_search_expression,
             backend::search::start_search,
             backend::search::cancel_search,
             backend::search::search_snapshot,

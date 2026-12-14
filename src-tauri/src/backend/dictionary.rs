@@ -72,12 +72,17 @@ pub async fn inspect_result(
     generation: u64,
     id: usize,
 ) -> Result<Vec<Item>, String> {
-    let (path, criteria) = result_target(&state, generation, id)?;
+    let (path, criteria, expression) = result_target(&state, generation, id)?;
     let dictionary = Arc::clone(&state.dictionary);
     tauri::async_runtime::spawn_blocking(move || {
-        let file = SearchService::inspect_file(&criteria, &path)
-            .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
-            .ok_or_else(|| format!("File no longer matches: {}", path.display()))?;
+        let file = match expression {
+            Some(expression) => {
+                SearchService::inspect_file_expression(&criteria, &expression, &path)
+            }
+            None => SearchService::inspect_file(&criteria, &path),
+        }
+        .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
+        .ok_or_else(|| format!("File no longer matches: {}", path.display()))?;
         Ok(file
             .items
             .into_iter()

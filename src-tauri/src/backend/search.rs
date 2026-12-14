@@ -1,7 +1,7 @@
 use super::{Backend, FileRow, SearchState, Settings, lock};
 use dicom_grep_core::{
     CancellationToken, CompleteReason, MatchPattern, SearchCriteria, SearchError,
-    SearchProgressEvent, SearchService, SearchSummary,
+    SearchProgressEvent, SearchService, SearchSummary, TagExpression,
 };
 use serde::Serialize;
 use std::{
@@ -114,6 +114,19 @@ fn validate_search_regex_impl(value: String, case_sensitive: bool, whole_word: b
 }
 
 #[tauri::command]
+pub async fn validate_search_expression(settings: Settings) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, expression) = settings.search_request(false)?;
+        if settings.search_mode == super::SearchMode::Multiple && expression.is_none() {
+            return Err("invalid_search_expression:root:expression".into());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("Expression validation worker failed: {error}"))?
+}
+
+#[tauri::command]
 pub fn start_search(
     state: State<'_, Backend>,
     mut settings: Settings,
@@ -128,8 +141,8 @@ fn start_search_impl(
     settings: &mut Settings,
     in_results: bool,
 ) -> Result<(), String> {
-    let criteria = settings.criteria(in_results)?;
-    if criteria.match_pattern == MatchPattern::Regex {
+    let (criteria, expression) = settings.search_request(in_results)?;
+    if expression.is_none() && criteria.match_pattern == MatchPattern::Regex {
         criteria
             .validate_search_text()
             .map_err(|_| "invalid_search_regex".to_owned())?;
@@ -166,6 +179,7 @@ fn start_search_impl(
     search.working = true;
     search.cancellation = Some(token.clone());
     search.criteria = Some(criteria.clone());
+    search.expression = expression.clone();
     search.results.clear();
     search.paths.clear();
     search.total = 0;
@@ -182,7 +196,7 @@ fn start_search_impl(
     let callback_batch = Arc::clone(&update_batch);
     let worker = std::thread::Builder::new().spawn(move || {
         run_search_worker(&shared, &update_batch, generation, service, |service| {
-            service.search_streaming_with_options(&criteria, &token, true, |event| match event {
+            let notify = |event: SearchProgressEvent<'_>| match event {
                 SearchProgressEvent::FileListCompleted(files) => {
                     let mut search = shared.lock().expect("Search state lock poisoned");
                     if search.generation == generation {
@@ -223,7 +237,18 @@ fn start_search_impl(
                         flush_search_update_batch(&shared, &callback_batch, generation);
                     }
                 }
-            })
+            };
+            if let Some(expression) = expression {
+                service.search_expression_streaming_with_options(
+                    &criteria,
+                    &expression,
+                    &token,
+                    true,
+                    notify,
+                )
+            } else {
+                service.search_streaming_with_options(&criteria, &token, true, notify)
+            }
         });
     });
     if let Err(error) = worker {
@@ -380,7 +405,7 @@ pub(super) fn result_target(
     state: &Backend,
     generation: u64,
     id: usize,
-) -> Result<(PathBuf, SearchCriteria), String> {
+) -> Result<(PathBuf, SearchCriteria, Option<TagExpression>), String> {
     let search = lock(&state.search)?;
     if search.generation != generation {
         return Err("Search results have changed".into());
@@ -402,13 +427,13 @@ pub(super) fn result_target(
         .criteria
         .clone()
         .ok_or("Search criteria are unavailable")?;
-    Ok((path, criteria))
+    Ok((path, criteria, search.expression.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{
-        ExportControl,
+        ExportControl, GroupOperator, SearchMode, SearchNode,
         export::export_to,
         test_support::{wait_for_search, write_dicom},
     };
@@ -585,7 +610,7 @@ mod tests {
         let generation = search.generation;
         drop(search);
         for id in 0..64 {
-            let (path, _) = result_target(&backend, generation, id).unwrap();
+            let (path, _, _) = result_target(&backend, generation, id).unwrap();
             let search = lock(&backend.search).unwrap();
             assert_eq!(search.results[id].full_path, path.to_string_lossy());
         }
@@ -635,6 +660,107 @@ mod tests {
         assert!(validate_search_regex_impl("  ".into(), false, false));
         assert!(!validate_search_regex_impl("[".into(), true, false));
         assert!(!validate_search_regex_impl(r"(?=a)".into(), false, false));
+    }
+
+    #[test]
+    fn multiple_condition_search_uses_expression_snapshot_for_results_and_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("patient.dcm");
+        write_dicom(&path, "Smith^John");
+        let backend = Backend::default();
+        let expression = SearchNode::Group {
+            operator: GroupOperator::And,
+            children: vec![
+                SearchNode::Condition {
+                    tag: "(0010,0010)".into(),
+                    private_creator: String::new(),
+                    value: "Smith".into(),
+                },
+                SearchNode::Group {
+                    operator: GroupOperator::Or,
+                    children: vec![
+                        SearchNode::Condition {
+                            tag: "(0010,0010)".into(),
+                            private_creator: String::new(),
+                            value: "John".into(),
+                        },
+                        SearchNode::Condition {
+                            tag: "(0010,0010)".into(),
+                            private_creator: String::new(),
+                            value: "Doe".into(),
+                        },
+                    ],
+                },
+            ],
+        };
+        let mut settings = Settings {
+            search_path: dir.path().to_string_lossy().into(),
+            file_types: "*.dcm".into(),
+            tag: "invalid legacy tag is inactive".into(),
+            value: "inactive value".into(),
+            pattern: "Normal".into(),
+            search_mode: SearchMode::Multiple,
+            search_expression: expression.clone(),
+            search_expression_initialized: true,
+            ..Default::default()
+        };
+        start_search_impl(&backend, &mut settings, false).unwrap();
+        wait_for_search(&backend);
+
+        let search = lock(&backend.search).unwrap();
+        assert_eq!(search.results.len(), 1, "{:?}", search.issues);
+        assert_eq!(search.results[0].matches, 1);
+        assert_eq!(
+            search.expression.as_ref(),
+            Some(&settings.expression().unwrap())
+        );
+        let generation = search.generation;
+        drop(search);
+
+        let (result_path, criteria, search_expression) =
+            result_target(&backend, generation, 0).unwrap();
+        assert_eq!(result_path, path);
+        assert_eq!(criteria.search_tag, None);
+        let details = SearchService::inspect_file_expression(
+            &criteria,
+            &search_expression.unwrap(),
+            &result_path,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(details.items.len(), 1);
+    }
+
+    #[test]
+    fn invalid_multiple_condition_expression_does_not_clear_existing_results() {
+        let dir = tempfile::tempdir().unwrap();
+        write_dicom(&dir.path().join("patient.dcm"), "Smith^John");
+        let backend = Backend::default();
+        let mut settings = Settings {
+            search_path: dir.path().to_string_lossy().into(),
+            file_types: "*.dcm".into(),
+            tag: "(0010,0010)".into(),
+            value: "Smith".into(),
+            pattern: "Normal".into(),
+            ..Default::default()
+        };
+        start_search_impl(&backend, &mut settings, false).unwrap();
+        wait_for_search(&backend);
+        let generation = lock(&backend.search).unwrap().generation;
+
+        settings.search_mode = SearchMode::Multiple;
+        settings.search_expression = SearchNode::Group {
+            operator: GroupOperator::And,
+            children: Vec::new(),
+        };
+        assert_eq!(
+            start_search_impl(&backend, &mut settings, false).unwrap_err(),
+            "invalid_search_expression:root:empty_group"
+        );
+        let search = lock(&backend.search).unwrap();
+        assert_eq!(search.generation, generation);
+        assert_eq!(search.results.len(), 1);
+        assert!(!search.working);
     }
 
     #[test]

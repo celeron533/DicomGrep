@@ -6,6 +6,8 @@ mod cli;
 mod common;
 #[path = "search/dataset.rs"]
 mod dataset;
+#[path = "search/expression.rs"]
+mod expression;
 #[path = "search/reader.rs"]
 mod reader;
 #[path = "search/service.rs"]

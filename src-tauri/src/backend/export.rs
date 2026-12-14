@@ -69,7 +69,7 @@ async fn export_results_impl(
     progress: Channel<ExportProgress>,
     kind: ExportKind,
 ) -> Result<ExportResult, String> {
-    let (paths, criteria, root) = {
+    let (paths, criteria, expression, root) = {
         let search = lock(&state.search)?;
         if search.working || search.results.is_empty() {
             return Err("No completed results to export".into());
@@ -86,6 +86,7 @@ async fn export_results_impl(
                 .criteria
                 .clone()
                 .ok_or("Search criteria are unavailable")?,
+            search.expression.clone(),
             search.path_output_root.clone(),
         )
     };
@@ -117,7 +118,7 @@ async fn export_results_impl(
         let mut last_update = Instant::now();
         let format = match &formatted_paths {
             Some(formatted) => ExportFormat::Paths(formatted),
-            None => ExportFormat::Details(&criteria),
+            None => ExportFormat::Details(&criteria, expression.as_ref()),
         };
         let result = export_to_impl(
             &path,
@@ -191,13 +192,26 @@ pub(super) fn export_to(
     criteria: &SearchCriteria,
     paths: &[PathBuf],
     control: &Mutex<ExportControl>,
+    report: impl FnMut(usize) -> Result<(), String>,
+    saving: impl FnMut() -> Result<(), String>,
+) -> Result<bool, String> {
+    export_to_with_expression(path, criteria, None, paths, control, report, saving)
+}
+
+#[cfg(test)]
+pub(super) fn export_to_with_expression(
+    path: &Path,
+    criteria: &SearchCriteria,
+    expression: Option<&dicom_grep_core::TagExpression>,
+    paths: &[PathBuf],
+    control: &Mutex<ExportControl>,
     mut report: impl FnMut(usize) -> Result<(), String>,
     mut saving: impl FnMut() -> Result<(), String>,
 ) -> Result<bool, String> {
     export_to_impl(
         path,
         paths,
-        ExportFormat::Details(criteria),
+        ExportFormat::Details(criteria, expression),
         control,
         &mut report,
         &mut saving,
@@ -205,7 +219,10 @@ pub(super) fn export_to(
 }
 
 enum ExportFormat<'a> {
-    Details(&'a SearchCriteria),
+    Details(
+        &'a SearchCriteria,
+        Option<&'a dicom_grep_core::TagExpression>,
+    ),
     Paths(&'a [String]),
 }
 
@@ -221,7 +238,7 @@ fn export_to_impl(
         return Ok(false);
     }
     match &format {
-        ExportFormat::Details(_) => {
+        ExportFormat::Details(_, _) => {
             if let Ok(destination) = path.canonicalize() {
                 for source in paths {
                     if lock(control)?.cancelled {
@@ -273,7 +290,7 @@ fn export_to_impl(
         .map_err(|e| format!("Could not create export: {e}"))?;
     let write_result = (|| -> Result<bool, String> {
         let mut writer = BufWriter::new(file.as_file_mut());
-        if matches!(format, ExportFormat::Details(_)) {
+        if matches!(format, ExportFormat::Details(_, _)) {
             writeln!(
                 writer,
                 "{} match files on {}",
@@ -283,7 +300,7 @@ fn export_to_impl(
             .map_err(|e| e.to_string())?;
         }
         let total = match &format {
-            ExportFormat::Details(_) => paths.len(),
+            ExportFormat::Details(_, _) => paths.len(),
             ExportFormat::Paths(formatted) => formatted.len(),
         };
         for index in 0..total {
@@ -291,11 +308,16 @@ fn export_to_impl(
                 return Ok(false);
             }
             match &format {
-                ExportFormat::Details(criteria) => {
+                ExportFormat::Details(criteria, expression) => {
                     let path = &paths[index];
-                    let file = SearchService::inspect_file(criteria, path)
-                        .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
-                        .ok_or_else(|| format!("File no longer matches: {}", path.display()))?;
+                    let file = match expression {
+                        Some(expression) => {
+                            SearchService::inspect_file_expression(criteria, expression, path)
+                        }
+                        None => SearchService::inspect_file(criteria, path),
+                    }
+                    .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
+                    .ok_or_else(|| format!("File no longer matches: {}", path.display()))?;
                     writeln!(
                         writer,
                         "{} | {} | {} | {} | matches:{}",
@@ -370,7 +392,9 @@ fn export_to_impl(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Settings, test_support::write_dicom};
+    use super::super::{
+        GroupOperator, SearchMode, SearchNode, Settings, test_support::write_dicom,
+    };
     use super::*;
     use std::{fs, thread};
 
@@ -446,6 +470,42 @@ mod tests {
             .is_err()
         );
         assert!(!first.exists());
+    }
+
+    #[test]
+    fn details_export_reinspects_using_the_expression_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("patient.dcm");
+        write_dicom(&source, "Smith^John");
+        let settings = Settings {
+            pattern: "Normal".into(),
+            search_mode: SearchMode::Multiple,
+            search_expression: SearchNode::Group {
+                operator: GroupOperator::And,
+                children: vec![SearchNode::Condition {
+                    tag: "(0010,0010)".into(),
+                    private_creator: String::new(),
+                    value: "Smith".into(),
+                }],
+            },
+            ..Default::default()
+        };
+        let (criteria, expression) = settings.search_request(false).unwrap();
+        let destination = dir.path().join("result.txt");
+        let control = Mutex::new(ExportControl::default());
+        export_to_with_expression(
+            &destination,
+            &criteria,
+            expression.as_ref(),
+            &[source],
+            &control,
+            |_| Ok(()),
+            || Ok(()),
+        )
+        .unwrap();
+        let text = fs::read_to_string(destination).unwrap();
+        assert!(text.contains("matches:1"));
+        assert!(text.contains("(0010,0010) | Smith^John"));
     }
 
     #[test]

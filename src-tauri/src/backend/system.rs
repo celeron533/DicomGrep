@@ -74,7 +74,7 @@ pub fn file_action(
     id: usize,
     action: String,
 ) -> Result<(), String> {
-    let (path, _) = result_target(&state, generation, id)?;
+    let (path, _, _) = result_target(&state, generation, id)?;
     match action.as_str() {
         "open" => open::that(&path).map_err(|e| format!("Could not open file: {e}")),
         "folder" => open::that(path.parent().ok_or("File has no parent directory")?)

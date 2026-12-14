@@ -134,6 +134,13 @@ p { margin: 7px 0; }
 .field-with-button input { flex: 1; width: 0; }
 .field-with-button button { width: 30px; }
 .criteria-name-preview { margin: 2px 0 4px; color: var(--muted); overflow-wrap: anywhere; }
+.search-mode { min-width: 0; margin: 8px 0; padding: 5px; border: 1px solid var(--border); }
+.search-mode legend { padding: 0 4px; }
+.search-mode-buttons { display: flex; gap: 4px; }
+.search-mode-buttons button { flex: 1; }
+.search-mode-buttons button[aria-pressed="true"] { color: var(--selected-text); background: var(--selected); }
+.expression-summary { display: grid; gap: 5px; margin: 8px 0; overflow-wrap: anywhere; }
+.expression-summary small { color: var(--muted); }
 .history { width: 100%; margin-top: 6px; display: flex; justify-content: space-between; gap: 8px; text-align: left; }
 .history-popup { position: fixed; z-index: 10; width: max-content; max-width: calc(100vw - 16px); overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 12px #0003; }
 .history-option { padding: 4px 8px; white-space: nowrap; cursor: pointer; }
@@ -191,6 +198,26 @@ dialog::backdrop { background: #0007; }
 .export-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 .lookup-dialog { width: min(820px, calc(100vw - 32px)); height: min(540px, calc(100vh - 32px)); }
 .lookup-dialog[open] { display: flex; flex-direction: column; }
+.expression-dialog { width: min(920px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+.expression-dialog[open] { display: flex; flex-direction: column; }
+.expression-editor-scroll { min-height: 0; max-height: min(55vh, 500px); overflow: auto; padding: 3px; }
+.expression-group { min-width: 0; margin: 8px 0; padding: 6px; border: 1px solid var(--border); border-radius: 4px; }
+.expression-group legend { padding: 0 4px; }
+.expression-group legend label { display: flex; align-items: center; gap: 8px; }
+.expression-children { display: grid; gap: 6px; }
+.expression-child { display: flex; align-items: start; gap: 5px; }
+.expression-child > .expression-group, .expression-child > .expression-condition { flex: 1; min-width: 0; margin: 0; }
+.expression-remove { flex: none; }
+.expression-empty { color: var(--muted); }
+.expression-add, .expression-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.expression-condition { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 5px; border: 1px solid var(--border); border-radius: 4px; }
+.expression-condition label { display: grid; gap: 3px; min-width: 0; }
+.expression-tag-input { display: flex; min-width: 0; gap: 4px; }
+.expression-tag-input input { flex: 1; width: 0; }
+.expression-dialog-actions { border-top: 1px solid var(--border); padding-top: 8px; }
+@media (max-width: 640px) {
+  .expression-condition { grid-template-columns: minmax(0, 1fr); }
+}
 .dialog-heading { display: flex; align-items: start; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
 .dialog-heading button { margin-bottom: 6px; }
 .update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

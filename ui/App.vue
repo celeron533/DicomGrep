@@ -9,12 +9,18 @@ import type { MessageKey } from "./locales/en";
 import { compareVersions } from "./releaseVersion.mjs";
 import { normalizeTagPattern } from "./tagPattern.mjs";
 import RecentSearches from "./RecentSearches.vue";
+import TagExpressionEditor from "./TagExpressionEditor.vue";
+import type { SearchNode } from "./searchExpression";
 import { vResizableColumns } from "./resizableColumns";
 
-type DialogKind = "tag" | "sop" | "details" | "about";
+type DialogKind = "tag" | "sop" | "details" | "about" | "expression";
 type ThemePreference = "system" | "light" | "dark" | "high-contrast";
 type FontSize = "small" | "default" | "large" | "extra-large";
-type History = { search_path: string; file_types: string; sop_class_uid: string; tag: string; private_creator: string; value: string };
+type SearchMode = "single" | "multiple";
+type History = {
+  search_path: string; file_types: string; sop_class_uid: string; tag: string; private_creator: string; value: string;
+  search_mode: SearchMode; search_expression: SearchNode; search_expression_initialized: boolean;
+};
 type Settings = History & {
   case_sensitive: boolean; whole_word: boolean; include_subfolders: boolean;
   pattern: string; search_threads: number; history: History[]; theme: ThemePreference; language: LanguagePreference; font_size: FontSize;
@@ -34,6 +40,8 @@ type UpdateError = { key: "errorUpdateNetwork" | "errorUpdateTimeout" | "errorUp
 function defaultSettings(): Settings {
   return {
     search_path: ".", file_types: "*.dcm", sop_class_uid: "", tag: "", private_creator: "", value: "",
+    search_mode: "single", search_expression: { kind: "group", operator: "and", children: [] },
+    search_expression_initialized: false,
     case_sensitive: false, whole_word: false, include_subfolders: false,
     pattern: "Normal", search_threads: 0, history: [], theme: "system", language: "system", font_size: "default",
   };
@@ -44,6 +52,40 @@ const locale = computed(() => resolveLocale(form.language, systemLanguage.value)
 function t(key: MessageKey, values?: Record<string, string | number>) {
   return translate(locale.value, key, values);
 }
+function cloneExpression(node: SearchNode): SearchNode {
+  return JSON.parse(JSON.stringify(node)) as SearchNode;
+}
+function countExpressionConditions(node: SearchNode): number {
+  return node.kind === "condition"
+    ? 1
+    : node.children.reduce((count, child) => count + countExpressionConditions(child), 0);
+}
+function summarizeExpression(node: SearchNode): string {
+  if (node.kind === "condition") return node.tag || t("expressionUnconfigured");
+  const operator = node.operator === "and" ? t("expressionAnd") : t("expressionOr");
+  return `${operator} (${countExpressionConditions(node)} ${t("expressionConditions")})`;
+}
+function replaceExpressionNode(root: SearchNode, path: number[], replacement: SearchNode): SearchNode {
+  if (path.length === 0) return replacement;
+  if (root.kind !== "group") return root;
+  const [index, ...remaining] = path;
+  if (index === undefined || !root.children[index]) return root;
+  const children = [...root.children];
+  children[index] = replaceExpressionNode(children[index]!, remaining, replacement);
+  return { ...root, children };
+}
+function updateDraftTag(path: number[], entry: TagEntry) {
+  if (expressionDraft.value.kind !== "group") return;
+  const node = path.reduce<SearchNode | undefined>((current, index) =>
+    current?.kind === "group" ? current.children[index] : undefined, expressionDraft.value);
+  if (node?.kind !== "condition") return;
+  const selected: SearchNode = {
+    ...node,
+    tag: entry.PrivateCreator != null ? entry.Tag : entry.Tag.replace(/[xX]/g, "0"),
+    private_creator: entry.PrivateCreator ?? "",
+  };
+  expressionDraft.value = replaceExpressionNode(expressionDraft.value, path, selected);
+}
 const columnLabels = computed(() => {
   const current = locale.value;
   return {
@@ -53,6 +95,9 @@ const columnLabels = computed(() => {
 });
 const activeDialog = ref<DialogKind | null>(null);
 const dialog = ref<HTMLDialogElement | null>(null);
+const expressionDraft = ref<SearchNode>({ kind: "group", operator: "and", children: [] });
+const tagPickerPath = ref<number[] | null>(null);
+const expressionError = ref<{ key: MessageKey; path?: string } | null>(null);
 const appVersion = ref("");
 const projectHomepage = ref("");
 const homepageError = ref<string | null>(null);
@@ -175,6 +220,8 @@ const tagPreview = computed(() => {
   const names = new Set(mostSpecific.map(entry => entry.Name));
   return names.size === 1 ? mostSpecific[0].Name : "???";
 });
+const regexInvalid = computed(() => form.search_mode === "single" && regexValidation.value === "invalid");
+const expressionSummary = computed(() => summarizeExpression(form.search_expression));
 
 function tagPatternIsCoveredBy(input: string, entry: string): boolean {
   return [...input].every((digit, index) => digit === "x" ? entry[index] === "x" : entry[index] === "x" || entry[index] === digit);
@@ -223,7 +270,9 @@ function focusTag() {
   void loadTagDictionary().catch(cause => showError("errorDictionary", cause));
 }
 const recentSearchLabels = computed(() => form.history.map(entry =>
-  `${entry.search_path} | ${entry.tag}${entry.private_creator ? ` (${entry.private_creator})` : ""} | ${entry.value}`));
+  `${entry.search_path} | ${entry.search_mode === "multiple"
+    ? `${t("multiCondition")} ${summarizeExpression(entry.search_expression)}`
+    : `${entry.tag}${entry.private_creator ? ` (${entry.private_creator})` : ""} | ${entry.value}`}`));
 const resultPageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / 200)));
 const visibleRows = computed(() => sortedRows.value.slice(resultPage.value * 200, (resultPage.value + 1) * 200));
 const filteredTags = computed(() => {
@@ -235,7 +284,7 @@ const filteredUids = computed(() => {
   const filter = lookupFilter.value.toLowerCase();
   return uidEntries.value.filter(entry => [entry.UID, entry.Name, entry.Keyword, entry.Type].some(value => value.toLowerCase().includes(filter)));
 });
-const lookupCount = computed(() => activeDialog.value === "tag" ? filteredTags.value.length : filteredUids.value.length);
+const lookupCount = computed(() => activeDialog.value === "sop" ? filteredUids.value.length : filteredTags.value.length);
 const bufferText = computed(() => {
   const buffer = inspected.value?.buffer ?? [];
   const lines: string[] = [];
@@ -402,11 +451,11 @@ watch(form, () => {
 }, { deep: true });
 
 watch(
-  [() => form.pattern, () => form.value, () => form.case_sensitive, () => form.whole_word],
-  ([pattern, value, caseSensitive, wholeWord], _, onCleanup) => {
+  [() => form.search_mode, () => form.pattern, () => form.value, () => form.case_sensitive, () => form.whole_word],
+  ([mode, pattern, value, caseSensitive, wholeWord], _, onCleanup) => {
     regexValidation.value = "idle";
     regexValidationFailure.value = null;
-    if (pattern !== "Regex" || value.length === 0) return;
+    if (mode !== "single" || pattern !== "Regex" || value.length === 0) return;
     regexValidation.value = "pending";
     let cancelled = false;
     const timer = window.setTimeout(async () => {
@@ -460,6 +509,10 @@ async function openDialog(kind: DialogKind) {
 }
 
 function closeDialog() { dialog.value?.close(); }
+function leaveExpressionTagPicker() {
+  tagPickerPath.value = null;
+  lookupFilter.value = "";
+}
 function dialogClosed() {
   if (!dialog.value?.open) {
     if (activeDialog.value === "about") {
@@ -469,6 +522,8 @@ function dialogClosed() {
       if (updateStatus.value === "checking") updateStatus.value = "idle";
     }
     activeDialog.value = null;
+    tagPickerPath.value = null;
+    expressionError.value = null;
     interpretationRequest++;
     interpretationLoading.value = false;
   }
@@ -558,7 +613,16 @@ async function openLatestRelease() {
   catch (cause) { releaseOpenError.value = String(cause); }
 }
 
-function chooseTag(entry: TagEntry) {
+async function chooseTag(entry: TagEntry) {
+  if (activeDialog.value === "expression" && tagPickerPath.value !== null) {
+    const path = tagPickerPath.value;
+    updateDraftTag(path, entry);
+    tagPickerPath.value = null;
+    lookupFilter.value = "";
+    await nextTick();
+    dialog.value?.querySelector<HTMLButtonElement>(`[data-expression-tag="${path.join(".")}"]`)?.focus();
+    return;
+  }
   if (entry.PrivateCreator != null) {
     form.tag = entry.Tag;
     form.private_creator = entry.PrivateCreator;
@@ -568,7 +632,83 @@ function chooseTag(entry: TagEntry) {
   }
   closeDialog();
 }
+function chooseTagFromRow(event: MouseEvent, entry: TagEntry) {
+  if (event.target instanceof Element && event.target.closest("button")) return;
+  void chooseTag(entry);
+}
 function chooseUid(entry: UidEntry) { form.sop_class_uid = entry.UID; closeDialog(); }
+
+function changeSearchMode(mode: SearchMode) {
+  if (form.search_mode === mode) return;
+  if (mode === "multiple" && !form.search_expression_initialized) {
+    const children: SearchNode[] = [];
+    if (form.tag.trim()) {
+      children.push({
+        kind: "condition",
+        tag: form.tag,
+        private_creator: form.private_creator,
+        value: form.value,
+      });
+    }
+    form.search_expression = { kind: "group", operator: "and", children };
+    form.search_expression_initialized = true;
+  }
+  form.search_mode = mode;
+}
+
+async function openExpressionDialog() {
+  if (exportSession.value || closing) return;
+  expressionDraft.value = cloneExpression(form.search_expression);
+  expressionError.value = null;
+  tagPickerPath.value = null;
+  activeDialog.value = "expression";
+  await nextTick();
+  dialog.value?.showModal();
+}
+
+async function requestExpressionTag(path: number[]) {
+  try {
+    await loadTagDictionary();
+    lookupFilter.value = "";
+    tagPickerPath.value = path;
+  } catch (cause) {
+    showError("errorDictionary", cause);
+  }
+}
+
+function expressionErrorText(cause: unknown): string {
+  const message = String(cause);
+  const match = /^invalid_search_expression:([^:]+):([^:]+)(?::.*)?$/.exec(message);
+  if (!match) return `${t("errorStartSearch")}: ${message}`;
+  const keys: Record<string, MessageKey> = {
+    tag_required: "expressionTagRequired",
+    tag: "expressionInvalidTag",
+    empty_group: "expressionEmptyGroup",
+    regex: "expressionInvalidRegex",
+    expression: "expressionInvalid",
+  };
+  const key = keys[match[2] ?? ""] ?? "expressionInvalid";
+  return t(key, { path: match[1] ?? "root" });
+}
+
+async function confirmExpression() {
+  expressionError.value = null;
+  const settings = snapshotSettings();
+  settings.search_mode = "multiple";
+  settings.search_expression = cloneExpression(expressionDraft.value);
+  try {
+    await invoke("validate_search_expression", { settings });
+    form.search_expression = settings.search_expression;
+    form.search_expression_initialized = true;
+    form.search_mode = "multiple";
+    closeDialog();
+  } catch (cause) {
+    expressionError.value = {
+      key: "expressionInvalid",
+      path: expressionErrorText(cause),
+    };
+  }
+}
 
 function sort(column: keyof FileRow) {
   if (sortKey.value === column) descending.value = !descending.value;
@@ -716,7 +856,7 @@ async function refreshSearch() {
 }
 
 async function startSearch(inResults: boolean) {
-  if (launching.value || exportSession.value || regexValidation.value === "invalid") return;
+  if (launching.value || exportSession.value || regexInvalid.value) return;
   cancelRequested.value = false;
   launching.value = true;
   error.value = null;
@@ -733,6 +873,8 @@ async function startSearch(inResults: boolean) {
       } else {
         showError("errorInvalidRegex");
       }
+    } else if (String(cause).startsWith("invalid_search_expression:")) {
+      showError("errorInvalidExpression", expressionErrorText(cause));
     } else {
       showError("errorStartSearch", cause);
     }
@@ -743,7 +885,7 @@ function searchFromCriteria(event: KeyboardEvent) {
   const target = event.target;
   if (!(target instanceof HTMLInputElement) || target.type !== "text") return;
   event.preventDefault();
-  if (launching.value || state.working || !isTauri() || regexValidation.value === "invalid") return;
+  if (launching.value || state.working || !isTauri() || regexInvalid.value) return;
   void startSearch(false);
 }
 async function cancelSearch() {
@@ -851,7 +993,18 @@ async function showContext(event: MouseEvent, row: FileRow) {
 function applyHistory(index: number) {
   const entry = form.history[index];
   if (entry) {
-    Object.assign(form, entry, { private_creator: entry.private_creator ?? "" });
+    form.search_path = entry.search_path;
+    form.file_types = entry.file_types;
+    form.sop_class_uid = entry.sop_class_uid;
+    form.search_mode = entry.search_mode ?? "single";
+    if (form.search_mode === "single") {
+      form.tag = entry.tag;
+      form.private_creator = entry.private_creator ?? "";
+      form.value = entry.value;
+    } else {
+      form.search_expression = cloneExpression(entry.search_expression);
+      form.search_expression_initialized = true;
+    }
     loadCriteriaDictionaries();
   }
 }
@@ -953,21 +1106,35 @@ onBeforeUnmount(() => {
         <label for="sop-uid">{{ t("sopUid") }}</label>
         <div class="field-with-button"><input id="sop-uid" v-model="form.sop_class_uid" @focus="focusSopUid"><button :aria-label="t('sopDictionary')" @click="openDialog('sop')">...</button></div>
         <p v-if="sopClassPreview !== null" class="criteria-name-preview" aria-live="polite">{{ sopClassPreview }}</p>
-        <label for="dicom-tag">{{ t("dicomTag") }}</label>
-        <div class="field-with-button"><input id="dicom-tag" v-model="form.tag" @focus="focusTag"><button :aria-label="t('tagDictionary')" @click="openDialog('tag')">...</button></div>
-        <p v-if="tagPreview !== null" class="criteria-name-preview" aria-live="polite">{{ tagPreview }}</p>
-        <label for="private-creator">{{ t("privateCreator") }}</label><input id="private-creator" v-model="form.private_creator">
-        <label for="tag-value">{{ t("tagValue") }}</label>
-        <input id="tag-value" v-model="form.value" :aria-invalid="regexValidation === 'invalid' ? 'true' : undefined"
-               :aria-describedby="regexValidation === 'invalid' || regexValidation === 'unavailable' ? 'regex-validation-message' : undefined">
-        <p v-if="regexValidation === 'invalid'" id="regex-validation-message" class="field-error" role="alert">{{ t("errorInvalidRegex") }}</p>
-        <p v-else-if="regexValidation === 'unavailable'" id="regex-validation-message" class="field-error" role="alert">
-          {{ t("errorRegexValidation") }}<template v-if="regexValidationFailure !== null">: {{ String(regexValidationFailure) }}</template>
-        </p>
+        <fieldset class="search-mode">
+          <legend>{{ t("searchMode") }}</legend>
+          <div class="search-mode-buttons">
+            <button type="button" :aria-pressed="form.search_mode === 'single'" @click="changeSearchMode('single')">{{ t("singleCondition") }}</button>
+            <button type="button" :aria-pressed="form.search_mode === 'multiple'" @click="changeSearchMode('multiple')">{{ t("multipleConditions") }}</button>
+          </div>
+        </fieldset>
+        <template v-if="form.search_mode === 'single'">
+          <label for="dicom-tag">{{ t("dicomTag") }}</label>
+          <div class="field-with-button"><input id="dicom-tag" v-model="form.tag" @focus="focusTag"><button :aria-label="t('tagDictionary')" @click="openDialog('tag')">...</button></div>
+          <p v-if="tagPreview !== null" class="criteria-name-preview" aria-live="polite">{{ tagPreview }}</p>
+          <label for="private-creator">{{ t("privateCreator") }}</label><input id="private-creator" v-model="form.private_creator">
+          <label for="tag-value">{{ t("tagValue") }}</label>
+          <input id="tag-value" v-model="form.value" :aria-invalid="regexInvalid ? 'true' : undefined"
+                 :aria-describedby="regexInvalid || regexValidation === 'unavailable' ? 'regex-validation-message' : undefined">
+          <p v-if="regexInvalid" id="regex-validation-message" class="field-error" role="alert">{{ t("errorInvalidRegex") }}</p>
+          <p v-else-if="form.search_mode === 'single' && regexValidation === 'unavailable'" id="regex-validation-message" class="field-error" role="alert">
+            {{ t("errorRegexValidation") }}<template v-if="regexValidationFailure !== null">: {{ String(regexValidationFailure) }}</template>
+          </p>
+        </template>
+        <div v-else class="expression-summary">
+          <span>{{ expressionSummary }}</span>
+          <button type="button" @click="openExpressionDialog">{{ t("editConditions") }}</button>
+          <small>{{ t("expressionFileScope") }}</small>
+        </div>
         <RecentSearches :entries="recentSearchLabels" :label="t('recentSearches')" @select="applyHistory" />
         <div class="button-row">
-          <button :disabled="launching || state.working || !isTauri() || regexValidation === 'invalid'" @click="startSearch(false)">{{ t("search") }}</button>
-          <button :disabled="launching || state.working || !state.matches || regexValidation === 'invalid'" @click="startSearch(true)">{{ t("searchInResults") }}</button>
+          <button :disabled="launching || state.working || !isTauri() || regexInvalid" @click="startSearch(false)">{{ t("search") }}</button>
+          <button :disabled="launching || state.working || !state.matches || regexInvalid" @click="startSearch(true)">{{ t("searchInResults") }}</button>
           <button :disabled="!state.working || cancelRequested" @click="cancelSearch">{{ t("cancel") }}</button>
         </div>
         <label class="check"><input v-model="form.case_sensitive" type="checkbox"> {{ t("caseSensitive") }}</label>
@@ -1037,13 +1204,40 @@ onBeforeUnmount(() => {
         <div class="progress-matched" :style="{ width: `${searchProgress.matched}%` }"></div><div class="progress-unmatched" :style="{ width: `${searchProgress.unmatched}%` }"></div>
       </div>
       <span :title="t('memoryTooltip', { value: memoryText })">{{ memoryText }}</span></footer>
-    <dialog ref="dialog" :class="{ 'lookup-dialog': activeDialog === 'tag' || activeDialog === 'sop' }" @close="dialogClosed">
-      <template v-if="activeDialog === 'tag' || activeDialog === 'sop'">
-        <div class="dialog-heading"><h2>{{ t(activeDialog === "tag" ? "tagDictionaryTitle" : "sopDictionaryTitle") }}</h2><button :aria-label="t('close')" @click="closeDialog">×</button></div>
+    <dialog ref="dialog" :class="{ 'lookup-dialog': activeDialog === 'tag' || activeDialog === 'sop', 'expression-dialog': activeDialog === 'expression' }" @close="dialogClosed">
+      <template v-if="activeDialog === 'tag' || activeDialog === 'sop' || (activeDialog === 'expression' && tagPickerPath !== null)">
+        <div class="dialog-heading">
+          <h2>{{ activeDialog === "expression" ? t("tagDictionaryTitle") : t(activeDialog === "tag" ? "tagDictionaryTitle" : "sopDictionaryTitle") }}</h2>
+          <button :aria-label="t(activeDialog === 'expression' ? 'backToConditions' : 'close')"
+                  @click="activeDialog === 'expression' ? leaveExpressionTagPicker() : closeDialog()">{{ activeDialog === "expression" ? "‹" : "×" }}</button>
+        </div>
         <label class="filter-field">{{ t("filter") }} <input v-model="lookupFilter"></label>
         <div class="entry-count">{{ lookupCount }} {{ t(activeDialog === "tag" ? "tags" : "uids") }}</div>
-        <div class="lookup-scroll"><table v-if="activeDialog === 'tag'" v-resizable-columns="columnLabels" class="lookup-table" @keydown="navigateTableRows"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("privateCreator") }}</th><th>{{ t("name") }}</th><th>{{ t("keyword") }}</th><th>VR</th><th>VM</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredTags" :key="JSON.stringify([entry.Tag, entry.PrivateCreator ?? null])" tabindex="0" @dblclick="chooseTag(entry)"><td><button @click="chooseTag(entry)">{{ entry.Tag }}</button></td><td>{{ entry.PrivateCreator ?? "" }}</td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Keyword }}</td><td>{{ entry.VR }}</td><td>{{ entry.VM }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
+        <div class="lookup-scroll"><table v-if="activeDialog === 'tag' || tagPickerPath !== null" v-resizable-columns="columnLabels" class="lookup-table" @keydown="navigateTableRows"><thead><tr><th>{{ t("tag") }}</th><th>{{ t("privateCreator") }}</th><th>{{ t("name") }}</th><th>{{ t("keyword") }}</th><th>VR</th><th>VM</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredTags" :key="JSON.stringify([entry.Tag, entry.PrivateCreator ?? null])" tabindex="0" @dblclick="chooseTagFromRow($event, entry)"><td><button @click="chooseTag(entry)">{{ entry.Tag }}</button></td><td>{{ entry.PrivateCreator ?? "" }}</td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Keyword }}</td><td>{{ entry.VR }}</td><td>{{ entry.VM }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
           <table v-else v-resizable-columns="columnLabels" class="lookup-table" @keydown="navigateTableRows"><thead><tr><th>UID</th><th>{{ t("name") }}</th><th>{{ t("type") }}</th><th>{{ t("retired") }}</th></tr></thead><tbody><tr v-for="entry in filteredUids" :key="entry.UID" tabindex="0" @dblclick="chooseUid(entry)"><td><button @click="chooseUid(entry)">{{ entry.UID }}</button></td><td :title="entry.Name">{{ entry.Name }}</td><td>{{ entry.Type }}</td><td>{{ t(entry.IsRetired ? "yes" : "no") }}</td></tr></tbody></table>
+        </div>
+      </template>
+      <template v-else-if="activeDialog === 'expression'">
+        <div class="dialog-heading">
+          <div>
+            <h2>{{ t("conditionBuilder") }}</h2>
+            <p>{{ t("expressionFileScope") }}</p>
+          </div>
+          <button :aria-label="t('close')" @click="closeDialog">×</button>
+        </div>
+        <div class="expression-editor-scroll">
+          <TagExpressionEditor
+            :node="expressionDraft"
+            :path="[]"
+            :t="t"
+            @update:node="expressionDraft = $event"
+            @request-tag="requestExpressionTag"
+          />
+        </div>
+        <p v-if="expressionError" class="field-error" role="alert">{{ expressionError.path }}</p>
+        <div class="expression-dialog-actions">
+          <button type="button" @click="closeDialog">{{ t("cancel") }}</button>
+          <button type="button" @click="confirmExpression">{{ t("applyConditions") }}</button>
         </div>
       </template>
       <template v-else-if="activeDialog === 'details' && inspected">

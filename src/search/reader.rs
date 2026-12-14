@@ -1,23 +1,47 @@
 use super::{
-    ResultDicomFile, SearchError,
-    dataset::{prefix_sop_class_mismatch, search_dataset},
+    CompiledTagExpression, ResultDicomFile, SearchError,
+    dataset::{prefix_sop_class_mismatch, search_dataset, search_dataset_expression},
 };
 use crate::{SearchCriteria, criteria::ValueMatcher};
 use dicom_core::{Tag, VR};
 use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DicomCollectorOptions, InMemDicomObject, OpenFileOptions};
+use dicom_object::{DicomCollectorOptions, InMemDicomObject, OpenFileOptions, meta::FileMetaTable};
 use std::{
     fs::File,
     io::{BufReader, Read, Seek},
     path::Path,
 };
 
-#[allow(deprecated)] // Explicit VR Big Endian is retired but still encountered in data sets.
 pub(super) fn search_file(
     filename: &Path,
     criteria: &SearchCriteria,
     matcher: &ValueMatcher,
     is_summary: bool,
+) -> Result<Option<ResultDicomFile>, SearchError> {
+    search_file_impl(filename, criteria, |object, meta| {
+        search_dataset(filename, criteria, matcher, object, meta, is_summary)
+    })
+}
+
+pub(super) fn search_file_expression(
+    filename: &Path,
+    criteria: &SearchCriteria,
+    matcher: &CompiledTagExpression<'_>,
+    is_summary: bool,
+) -> Result<Option<ResultDicomFile>, SearchError> {
+    search_file_impl(filename, criteria, |object, meta| {
+        search_dataset_expression(filename, criteria, matcher, object, meta, is_summary)
+    })
+}
+
+#[allow(deprecated)] // Explicit VR Big Endian is retired but still encountered in data sets.
+fn search_file_impl(
+    filename: &Path,
+    criteria: &SearchCriteria,
+    search_dataset: impl Fn(
+        &InMemDicomObject,
+        Option<&FileMetaTable>,
+    ) -> Result<Option<ResultDicomFile>, SearchError>,
 ) -> Result<Option<ResultDicomFile>, SearchError> {
     let mut reader = BufReader::new(File::open(filename)?);
     let mut header = Vec::with_capacity(132);
@@ -28,14 +52,7 @@ pub(super) fn search_file(
     let filter_sop_class = !criteria.search_sop_class_uid.trim().is_empty();
     if header.len() < 8 || (has_file_meta && !filter_sop_class) {
         let object = dicom_object::from_reader(reader)?;
-        return search_dataset(
-            filename,
-            criteria,
-            matcher,
-            &object,
-            Some(object.meta()),
-            is_summary,
-        );
+        return search_dataset(&object, Some(object.meta()));
     }
 
     let options = if has_file_meta {
@@ -69,14 +86,7 @@ pub(super) fn search_file(
             }
             reader.rewind()?;
             let object = dicom_object::from_reader(reader)?;
-            return search_dataset(
-                filename,
-                criteria,
-                matcher,
-                &object,
-                Some(object.meta()),
-                is_summary,
-            );
+            return search_dataset(&object, Some(object.meta()));
         }
     }
     let mut object = InMemDicomObject::new_empty();
@@ -108,12 +118,5 @@ pub(super) fn search_file(
             }
         }
     }
-    search_dataset(
-        filename,
-        criteria,
-        matcher,
-        &object,
-        meta.as_ref(),
-        is_summary,
-    )
+    search_dataset(&object, meta.as_ref())
 }

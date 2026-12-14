@@ -85,11 +85,14 @@ By default, the search matches `*.dcm` files and ignores case. See
 1. Start `dicom-grep-gui` (Windows: `dicom-grep-gui.exe`).
 2. Set **Search path** or use the folder button to choose a directory. Adjust
    **File types** if you do not want the default `*.dcm` filter.
-3. Optionally enter a **SOP Class UID**, **DICOM Tag**, **Private creator**, and
-   **DICOM Tag value**. The dictionary buttons help find SOP Classes and Tags.
-   Tags may be entered with or without a comma and parentheses, for example
-   `(0010,0010)` or `00100010`. Private selectors, such as `0011xx01`, require
-   the corresponding private creator.
+3. Optionally enter a **SOP Class UID**. Choose **Single condition** for the
+   existing Tag/value search, or **Multiple conditions** to build nested
+   **AND**/**OR** groups in the condition editor. Each condition can select a
+   numeric or private Tag from the dictionary and enter its own value. A group
+   matches when all its children match (AND) or any child matches (OR).
+   Conditions are combined within each file, so separate conditions may match
+   different sequence items. Empty values use the existing Tag-presence/value
+   behavior. **NOT** is not supported.
 4. Choose **Normal**, **Wildcard**, or **Regex** matching, and adjust
    case-sensitivity, whole-value matching, subfolder search, and thread count as
    needed.
@@ -97,11 +100,13 @@ By default, the search matches `*.dcm` files and ignores case. See
    **Search in Results** narrows the current result set; **Cancel** stops the
    search and retains completed results.
 
-In **Regex** mode, the value is checked as you type using the same Rust regex
-rules as search. Invalid expressions are marked beside the value field and
-cannot be submitted. Empty or whitespace-only values still disable value
-filtering. If validation is pending or unavailable, search remains available
-and checks the expression before changing the current results.
+In single-condition **Regex** mode, the value is checked as you type using the
+same Rust regex rules as search. Invalid expressions are marked beside the
+value field and cannot be submitted. In multiple-condition mode, all condition
+values are checked when applying the editor and again before search. Empty or
+whitespace-only values still disable value filtering. If validation is pending
+or unavailable in single-condition mode, search remains available and checks
+the expression before changing the current results.
 
 If a background search panics and unwinds, the GUI reports the failure and
 discards its partial results. A new search can then be started.
@@ -137,8 +142,9 @@ selected **High contrast** theme uses a dark, high-contrast palette; when the
 operating system forces its own colors, those system colors take precedence.
 Native menus and title bars remain subject to the operating system. Language follows
 the system by default; English and Simplified Chinese are available. Manual
-choices and search fields are saved in `settings.toml` beside the executable.
-The settings file also contains the most recent 10 distinct searches. **Search
+choices, both search modes and their conditions are saved in `settings.toml`
+beside the executable. The settings file also contains the most recent 10
+distinct searches, including the active mode and its conditions. **Search
 values, paths, and history can contain sensitive data**; protect or delete this
 file as appropriate. If the settings file cannot be loaded, defaults are used,
 an error is shown, and the original file is not overwritten during that
@@ -466,6 +472,59 @@ let narrowed = service.search(&criteria, &CancellationToken::default())?;
 # Ok::<(), dicom_grep_core::SearchError>(())
 ```
 
+#### Multi-Tag Expression Search
+
+The library also supports nested `AND` and `OR` expressions. Each leaf checks a
+numeric or private Tag, and leaves in the same expression can match different
+elements or different sequence items in one file:
+
+```rust
+use dicom_grep_core::{
+    CancellationToken, SearchCriteria, SearchService, Tag, TagCondition,
+    TagExpression, TagSelector,
+};
+
+let expression = TagExpression::And(vec![
+    TagExpression::Condition(TagCondition {
+        selector: TagSelector::Numeric(Tag(0x0010, 0x0010)),
+        value: "Smith".into(),
+    }),
+    TagExpression::Or(vec![
+        TagExpression::Condition(TagCondition {
+            selector: TagSelector::Numeric(Tag(0x0008, 0x0060)),
+            value: "CT".into(),
+        }),
+        TagExpression::Condition(TagCondition {
+            selector: TagSelector::Numeric(Tag(0x0008, 0x0060)),
+            value: "MR".into(),
+        }),
+    ]),
+]);
+let criteria = SearchCriteria {
+    search_path: "C:/DICOM".into(),
+    include_subfolders: true,
+    ..Default::default()
+};
+let report = SearchService::default().search_expression(
+    &criteria,
+    &expression,
+    &CancellationToken::default(),
+)?;
+# Ok::<(), dicom_grep_core::SearchError>(())
+```
+
+Expression searches use the criteria's global value matching options
+(`match_pattern`, `case_sensitive`, and `whole_word`); each leaf supplies its
+own value and Tag selector. Search path, file type, SOP Class UID, threading,
+and search-in-results settings continue to come from `SearchCriteria`; its
+single-Tag selector and value fields are ignored by expression searches.
+Empty `AND`/`OR` groups and invalid regex values return errors. When a file
+matches, result details include elements matched by any leaf condition, with
+each element reported once even if multiple leaves match it. Streaming
+expression searches and `inspect_file_expression` follow the same rules.
+`NOT` is not currently supported, and the GUI and CLI still expose the
+existing single-Tag search.
+
 `search` blocks until complete. Clone the cancellation token and call `cancel()`
 from another thread to stop scanning or prevent additional files from starting.
 An in-progress file read/match is allowed to finish, as in the C# implementation.
@@ -506,6 +565,11 @@ matches and `match_count` equals its length.
   ordering and may behave differently for out-of-order or duplicate Tags.
 - Search both file meta information and the Dataset, recursively entering SQ
   items even when the parent sequence Tag does not match the requested Tag.
+- In the GUI's multiple-condition mode, evaluate nested AND/OR groups at the
+  file level. Matching details include elements matched by any leaf condition;
+  an element matched by multiple conditions appears only once. Searches,
+  on-demand inspection and detail exports use the same search-condition
+  snapshot.
 - With an empty search text, matching SQ elements report `Count = N`; an SQ's
   count string is not searched when value text is supplied.
 - Skip OB, OF, OW, and encapsulated pixel values; skip zero-value primitives.
