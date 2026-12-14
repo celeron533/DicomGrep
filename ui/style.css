@@ -143,7 +143,7 @@ p { margin: 7px 0; }
 .expression-summary small { color: var(--muted); }
 .history { width: 100%; margin-top: 6px; display: flex; justify-content: space-between; gap: 8px; text-align: left; }
 .history-popup { position: fixed; z-index: 10; width: max-content; max-width: calc(100vw - 16px); overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 12px #0003; }
-.history-option { padding: 4px 8px; white-space: nowrap; cursor: pointer; }
+.history-option { padding: 4px 8px; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
 .history-option.active { color: var(--selected-text); background: var(--selected); }
 .button-row { display: flex; gap: 4px; margin: 14px 0; flex-wrap: wrap; }
 .check, .inline-field { display: flex; align-items: center; gap: 5px; margin: 8px 0; }
@@ -202,6 +202,7 @@ dialog::backdrop { background: #0007; }
 .expression-dialog[open] { display: flex; flex-direction: column; }
 .expression-editor-scroll { min-height: 0; max-height: min(55vh, 500px); overflow: auto; padding: 3px; }
 .expression-group { min-width: 0; margin: 8px 0; padding: 6px; border: 1px solid var(--border); border-radius: 4px; }
+.expression-group-invalid { border-color: var(--error-text); }
 .expression-group legend { padding: 0 4px; }
 .expression-group legend label { display: flex; align-items: center; gap: 8px; }
 .expression-children { display: grid; gap: 6px; }
@@ -212,6 +213,7 @@ dialog::backdrop { background: #0007; }
 .expression-add, .expression-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .expression-condition { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 5px; border: 1px solid var(--border); border-radius: 4px; }
 .expression-condition label { display: grid; gap: 3px; min-width: 0; }
+.expression-condition input[aria-invalid="true"] { border-color: var(--error-text); }
 .expression-tag-input { display: flex; min-width: 0; gap: 4px; }
 .expression-tag-input input { flex: 1; width: 0; }
 .expression-dialog-actions { border-top: 1px solid var(--border); padding-top: 8px; }

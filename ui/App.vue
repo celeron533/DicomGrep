@@ -65,6 +65,17 @@ function summarizeExpression(node: SearchNode): string {
   const operator = node.operator === "and" ? t("expressionAnd") : t("expressionOr");
   return `${operator} (${countExpressionConditions(node)} ${t("expressionConditions")})`;
 }
+function describeExpression(node: SearchNode): string {
+  if (node.kind === "condition") {
+    const tag = node.tag || t("expressionUnconfigured");
+    const selector = node.private_creator ? `${tag} (${node.private_creator})` : tag;
+    return node.value.trim()
+      ? `${selector} = ${JSON.stringify(node.value)}`
+      : `${selector} (${t("expressionAnyValue")})`;
+  }
+  const operator = node.operator === "and" ? " AND " : " OR ";
+  return `(${node.children.map(describeExpression).join(operator)})`;
+}
 function replaceExpressionNode(root: SearchNode, path: number[], replacement: SearchNode): SearchNode {
   if (path.length === 0) return replacement;
   if (root.kind !== "group") return root;
@@ -99,7 +110,13 @@ const expressionDraft = ref<SearchNode>({ kind: "group", operator: "and", childr
 const validatingExpressionDraft = shallowRef<SearchNode | null>(null);
 let expressionTagRequest = 0;
 const tagPickerPath = ref<number[] | null>(null);
-const expressionError = ref<{ key: MessageKey; path?: string } | null>(null);
+type ExpressionErrorKind = "tag_required" | "tag" | "empty_group" | "regex" | "expression";
+const expressionError = ref<{
+  key: MessageKey;
+  path?: string;
+  nodePath?: string;
+  kind?: ExpressionErrorKind;
+} | null>(null);
 const appVersion = ref("");
 const projectHomepage = ref("");
 const homepageError = ref<string | null>(null);
@@ -273,7 +290,7 @@ function focusTag() {
 }
 const recentSearchLabels = computed(() => form.history.map(entry =>
   `${entry.search_path} | ${entry.search_mode === "multiple"
-    ? `${t("multiCondition")} ${summarizeExpression(entry.search_expression)}`
+    ? `${t("multiCondition")} ${describeExpression(entry.search_expression)}`
     : `${entry.tag}${entry.private_creator ? ` (${entry.private_creator})` : ""} | ${entry.value}`}`));
 const resultPageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / 200)));
 const visibleRows = computed(() => sortedRows.value.slice(resultPage.value * 200, (resultPage.value + 1) * 200));
@@ -702,6 +719,15 @@ function expressionErrorText(cause: unknown): string {
   return t(key, { path: match[1] ?? "root" });
 }
 
+function expressionErrorLocation(cause: unknown): { nodePath: string; kind: ExpressionErrorKind } | null {
+  const match = /^invalid_search_expression:([^:]+):([^:]+)(?::.*)?$/.exec(String(cause));
+  if (!match) return null;
+  const kind = match[2];
+  if (kind !== "tag_required" && kind !== "tag" && kind !== "empty_group"
+    && kind !== "regex" && kind !== "expression") return null;
+  return { nodePath: match[1] ?? "root", kind };
+}
+
 async function confirmExpression() {
   const draft = expressionDraft.value;
   if (!isCurrentExpressionDraft(draft) || validatingExpressionDraft.value === draft) return;
@@ -719,10 +745,20 @@ async function confirmExpression() {
     closeDialog();
   } catch (cause) {
     if (isCurrentExpressionDraft(draft)) {
+      const location = expressionErrorLocation(cause);
       expressionError.value = {
         key: "expressionInvalid",
         path: expressionErrorText(cause),
+        ...location,
       };
+      if (location) {
+        await nextTick();
+        const target = dialog.value?.querySelector<HTMLElement>(
+          `[data-expression-node-path="${location.nodePath}"] [data-expression-error-target]`,
+        );
+        target?.scrollIntoView({ block: "center" });
+        target?.focus();
+      }
     }
   } finally {
     if (validatingExpressionDraft.value === draft) validatingExpressionDraft.value = null;
@@ -1249,6 +1285,8 @@ onBeforeUnmount(() => {
             :node="expressionDraft"
             :path="[]"
             :t="t"
+            :error-path="expressionError?.nodePath ?? null"
+            :error-kind="expressionError?.kind ?? null"
             @update:node="expressionDraft = $event"
             @request-tag="requestExpressionTag"
           />

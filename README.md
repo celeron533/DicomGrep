@@ -23,6 +23,7 @@
     - [Regenerating Dictionary Data](#regenerating-dictionary-data)
     - [GitHub Actions](#github-actions)
     - [Library Usage](#library-usage)
+      - [Multi-Tag Expression Search](#multi-tag-expression-search)
     - [Behavior Preserved](#behavior-preserved)
     - [Explicit Compatibility Limits](#explicit-compatibility-limits)
     - [Source Mapping](#source-mapping)
@@ -522,8 +523,9 @@ Empty `AND`/`OR` groups and invalid regex values return errors. When a file
 matches, result details include elements matched by any leaf condition, with
 each element reported once even if multiple leaves match it. Streaming
 expression searches and `inspect_file_expression` follow the same rules.
-`NOT` is not currently supported, and the GUI and CLI still expose the
-existing single-Tag search.
+The GUI supports both multiple-condition
+expressions and the existing single-Tag mode; the CLI still supports only
+single-Tag search.
 
 `search` blocks until complete. Clone the cancellation token and call `cancel()`
 from another thread to stop scanning or prevent additional files from starting.
