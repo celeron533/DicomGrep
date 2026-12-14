@@ -141,6 +141,31 @@ mod tests {
     }
 
     #[test]
+    fn criteria_accepts_tags_without_commas() {
+        for tag in ["00100010", "(00100010)"] {
+            let settings = Settings {
+                tag: tag.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                settings.criteria(false).unwrap().search_tag,
+                Some(Tag(0x0010, 0x0010))
+            );
+        }
+        for tag in ["0011xx01", "(0011xx01)"] {
+            let settings = Settings {
+                tag: tag.into(),
+                private_creator: "ACME".into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                settings.criteria(false).unwrap().private_tag,
+                Some(PrivateTag::parse("(0011,xx01)", "ACME").unwrap())
+            );
+        }
+    }
+
+    #[test]
     fn private_dictionary_details_and_history_keep_creator_identity() {
         let dir = tempfile::tempdir().unwrap();
         let loaded = Dictionary::load_from_dir(dir.path()).unwrap();

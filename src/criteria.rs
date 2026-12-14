@@ -24,9 +24,13 @@ impl PrivateTag {
             .strip_prefix('(')
             .and_then(|s| s.strip_suffix(')'))
             .unwrap_or(tag);
-        let (group, element) = tag
-            .split_once(',')
-            .ok_or("Private Tag must use (GGGG,xxEE)")?;
+        let (group, element) = if let Some(parts) = tag.split_once(',') {
+            parts
+        } else if tag.len() == 8 && tag.is_ascii() {
+            tag.split_at(4)
+        } else {
+            return Err("Private Tag must use (GGGG,xxEE)".into());
+        };
         if group.len() != 4
             || element.len() != 4
             || !group.is_ascii()
@@ -150,6 +154,23 @@ impl ValueMatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_tags_accept_optional_comma() {
+        let expected = PrivateTag::parse("(0011,xx01)", "ACME").unwrap();
+        for text in ["0011,xx01", "0011xx01", "(0011XX01)"] {
+            assert_eq!(PrivateTag::parse(text, "ACME").unwrap(), expected, "{text}");
+        }
+        for text in [
+            "001xx01",
+            "(0011xx01",
+            "0011,xx01)",
+            "0011,,xx01",
+            "0011xx0z",
+        ] {
+            assert!(PrivateTag::parse(text, "ACME").is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn matching_modes_follow_csharp_semantics() {

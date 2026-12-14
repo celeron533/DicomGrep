@@ -92,11 +92,15 @@ impl Settings {
         } else if self.tag.trim().is_empty() {
             (None, None)
         } else {
+            let tag = self.tag.trim();
+            let tag = tag
+                .strip_prefix('(')
+                .and_then(|inner| inner.strip_suffix(')'))
+                .filter(|inner| inner.len() == 8 && inner.is_ascii())
+                .unwrap_or(tag);
             (
                 Some(
-                    self.tag
-                        .trim()
-                        .parse::<Tag>()
+                    tag.parse::<Tag>()
                         .map_err(|e| format!("Invalid DICOM Tag: {e}"))?,
                 ),
                 None,

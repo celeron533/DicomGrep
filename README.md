@@ -87,6 +87,9 @@ By default, the search matches `*.dcm` files and ignores case. See
    **File types** if you do not want the default `*.dcm` filter.
 3. Optionally enter a **SOP Class UID**, **DICOM Tag**, **Private creator**, and
    **DICOM Tag value**. The dictionary buttons help find SOP Classes and Tags.
+   Tags may be entered with or without a comma and parentheses, for example
+   `(0010,0010)` or `00100010`. Private selectors, such as `0011xx01`, require
+   the corresponding private creator.
 4. Choose **Normal**, **Wildcard**, or **Regex** matching, and adjust
    case-sensitivity, whole-value matching, subfolder search, and thread count as
    needed.
@@ -196,7 +199,7 @@ All options:
 | `-f, --file-type` | Filename glob to search | `*.dcm` |
 | `-r, --recursive` | Include subdirectories | Off |
 | `--sop` | Exact SOP Class UID filter | No filter |
-| `-t, --tag` | Numeric Tag: `(GGGG,EEEE)`, `GGGG,EEEE`, or `GGGGEEEE`; private selector: `(GGGG,xxEE)` | All Tags |
+| `-t, --tag` | Numeric Tag: `(GGGG,EEEE)` or `GGGGEEEE`; private selector: `(GGGG,xxEE)` or `GGGGxxEE` | All Tags |
 | `--private-creator` | Creator for a private `(GGGG,xxEE)` selector | None |
 | `-v, --value` | Tag value to search | No value filter |
 | `-c, --case-sensitive` | Match values case-sensitively | Off |
@@ -209,8 +212,8 @@ All options:
 | `-V, --version` | Show version | |
 
 Pattern and lookup names are case-insensitive. A Tag can be written as
-`(0010,0010)`, `0010,0010`, or `00100010`. A private selector such as
-`(0011,xx01)` must be paired with `--private-creator ACME`. Unlike the C# CLI's
+`(0010,0010)`, `0010,0010`, `00100010`, or `(00100010)`. A private selector such as
+`0011xx01` must be paired with `--private-creator ACME`. Unlike the C# CLI's
 duplicate `-t` alias, Rust reserves `-t` for Tag and uses `-j` for thread
 count.
 

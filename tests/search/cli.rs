@@ -72,21 +72,23 @@ fn custom_dictionaries_and_private_selector_are_available_without_changing_help(
         object,
         uids::EXPLICIT_VR_LITTLE_ENDIAN,
     );
-    let output = Command::new(&executable)
-        .arg("--dir")
-        .arg(directory.path())
-        .args([
-            "--tag",
-            "(0011,xx01)",
-            "--private-creator",
-            "ACME",
-            "--value",
-            "SEARCH-ME",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{:?}", output);
-    assert!(stdout(&output).contains("match.dcm"));
+    for tag in ["(0011,xx01)", "0011xx01"] {
+        let output = Command::new(&executable)
+            .arg("--dir")
+            .arg(directory.path())
+            .args([
+                "--tag",
+                tag,
+                "--private-creator",
+                "ACME",
+                "--value",
+                "SEARCH-ME",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert!(stdout(&output).contains("match.dcm"));
+    }
     let output = Command::new(&executable)
         .args(["--tag", "(0011,xx01)"])
         .output()

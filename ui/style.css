@@ -133,6 +133,7 @@ p { margin: 7px 0; }
 .field-with-button { display: flex; gap: 4px; }
 .field-with-button input { flex: 1; width: 0; }
 .field-with-button button { width: 30px; }
+.criteria-name-preview { margin: 2px 0 4px; color: var(--muted); overflow-wrap: anywhere; }
 .history { width: 100%; margin-top: 6px; display: flex; justify-content: space-between; gap: 8px; text-align: left; }
 .history-popup { position: fixed; z-index: 10; width: max-content; max-width: calc(100vw - 16px); overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 12px #0003; }
 .history-option { padding: 4px 8px; white-space: nowrap; cursor: pointer; }

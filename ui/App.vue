@@ -7,6 +7,7 @@ import { nextTick, onBeforeUnmount, onMounted, reactive, ref, computed, watch } 
 import { resolveLocale, translate, type LanguagePreference } from "./i18n";
 import type { MessageKey } from "./locales/en";
 import { compareVersions } from "./releaseVersion.mjs";
+import { normalizeTagPattern } from "./tagPattern.mjs";
 import RecentSearches from "./RecentSearches.vue";
 import { vResizableColumns } from "./resizableColumns";
 
@@ -97,6 +98,10 @@ const interpretationLoading = ref(false);
 const detailsLoading = ref(false);
 const tagEntries = ref<TagEntry[]>([]);
 const uidEntries = ref<UidEntry[]>([]);
+const tagDictionaryLoaded = ref(false);
+const uidDictionaryLoaded = ref(false);
+let tagDictionaryLoad: Promise<void> | null = null;
+let uidDictionaryLoad: Promise<void> | null = null;
 const lookupFilter = ref("");
 const dictionaryWarnings = ref<string[]>([]);
 const resultPage = ref(0);
@@ -148,6 +153,75 @@ const sortedRows = computed(() => {
     return descending.value ? -comparison : comparison;
   });
 });
+const sopClassPreview = computed(() => {
+  const uid = form.sop_class_uid.trim();
+  if (!uid || !uidDictionaryLoaded.value) return null;
+  return uidEntries.value.find(entry => entry.UID === uid)?.Name ?? "???";
+});
+const tagPreview = computed(() => {
+  const pattern = normalizeTagPattern(form.tag);
+  if (!form.tag.trim() || !tagDictionaryLoaded.value) return null;
+  if (!pattern) return "???";
+
+  const candidates = tagEntries.value.filter(entry => {
+    if ((entry.PrivateCreator ?? "") !== form.private_creator) return false;
+    const entryPattern = normalizeTagPattern(entry.Tag);
+    return entryPattern !== null && tagPatternIsCoveredBy(pattern, entryPattern);
+  });
+  if (!candidates.length) return "???";
+
+  const specificity = Math.max(...candidates.map(entry => tagPatternSpecificity(entry.Tag)));
+  const mostSpecific = candidates.filter(entry => tagPatternSpecificity(entry.Tag) === specificity);
+  const names = new Set(mostSpecific.map(entry => entry.Name));
+  return names.size === 1 ? mostSpecific[0].Name : "???";
+});
+
+function tagPatternIsCoveredBy(input: string, entry: string): boolean {
+  return [...input].every((digit, index) => digit === "x" ? entry[index] === "x" : entry[index] === "x" || entry[index] === digit);
+}
+
+function tagPatternSpecificity(value: string): number {
+  return [...(normalizeTagPattern(value) ?? "")].filter(digit => digit !== "x").length;
+}
+
+function loadTagDictionary(): Promise<void> {
+  if (tagDictionaryLoaded.value) return Promise.resolve();
+  if (!tagDictionaryLoad) {
+    tagDictionaryLoad = invoke<TagEntry[]>("tag_dictionary")
+      .then(entries => {
+        tagEntries.value = entries;
+        tagDictionaryLoaded.value = true;
+      })
+      .finally(() => { tagDictionaryLoad = null; });
+  }
+  return tagDictionaryLoad;
+}
+
+function loadUidDictionary(): Promise<void> {
+  if (uidDictionaryLoaded.value) return Promise.resolve();
+  if (!uidDictionaryLoad) {
+    uidDictionaryLoad = invoke<UidEntry[]>("uid_dictionary")
+      .then(entries => {
+        uidEntries.value = entries;
+        uidDictionaryLoaded.value = true;
+      })
+      .finally(() => { uidDictionaryLoad = null; });
+  }
+  return uidDictionaryLoad;
+}
+
+function loadCriteriaDictionaries() {
+  if (form.sop_class_uid.trim()) void loadUidDictionary().catch(cause => showError("errorDictionary", cause));
+  if (form.tag.trim()) void loadTagDictionary().catch(cause => showError("errorDictionary", cause));
+}
+
+function focusSopUid() {
+  void loadUidDictionary().catch(cause => showError("errorDictionary", cause));
+}
+
+function focusTag() {
+  void loadTagDictionary().catch(cause => showError("errorDictionary", cause));
+}
 const recentSearchLabels = computed(() => form.history.map(entry =>
   `${entry.search_path} | ${entry.tag}${entry.private_creator ? ` (${entry.private_creator})` : ""} | ${entry.value}`));
 const resultPageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / 200)));
@@ -375,8 +449,8 @@ async function openDialog(kind: DialogKind) {
   if (kind === "tag" || kind === "sop") {
     lookupFilter.value = "";
     try {
-      if (kind === "tag" && !tagEntries.value.length) tagEntries.value = await invoke<TagEntry[]>("tag_dictionary");
-      if (kind === "sop" && !uidEntries.value.length) uidEntries.value = await invoke<UidEntry[]>("uid_dictionary");
+      if (kind === "tag") await loadTagDictionary();
+      if (kind === "sop") await loadUidDictionary();
     } catch (cause) { showError("errorDictionary", cause); return; }
   }
   if (exportSession.value || closing) return;
@@ -776,7 +850,10 @@ async function showContext(event: MouseEvent, row: FileRow) {
 }
 function applyHistory(index: number) {
   const entry = form.history[index];
-  if (entry) Object.assign(form, entry, { private_creator: entry.private_creator ?? "" });
+  if (entry) {
+    Object.assign(form, entry, { private_creator: entry.private_creator ?? "" });
+    loadCriteriaDictionaries();
+  }
 }
 async function updateMemory() {
   try { memory.value = await invoke<number>("sample_memory"); memoryError.value = null; }
@@ -821,6 +898,7 @@ onMounted(async () => {
       private_creator: settings.private_creator ?? "",
       history: settings.history.map(entry => ({ ...entry, private_creator: entry.private_creator ?? "" })),
     });
+    loadCriteriaDictionaries();
     await nextTick();
     ready = true;
   } catch (cause) {
@@ -873,9 +951,11 @@ onBeforeUnmount(() => {
         <div class="field-with-button"><input id="search-path" v-model="form.search_path"><button :title="t('chooseFolder')" :aria-label="t('chooseFolder')" @click="chooseFolder">...</button></div>
         <label for="file-types">{{ t("fileTypes") }}</label><input id="file-types" v-model="form.file_types">
         <label for="sop-uid">{{ t("sopUid") }}</label>
-        <div class="field-with-button"><input id="sop-uid" v-model="form.sop_class_uid"><button :aria-label="t('sopDictionary')" @click="openDialog('sop')">...</button></div>
+        <div class="field-with-button"><input id="sop-uid" v-model="form.sop_class_uid" @focus="focusSopUid"><button :aria-label="t('sopDictionary')" @click="openDialog('sop')">...</button></div>
+        <p v-if="sopClassPreview !== null" class="criteria-name-preview" aria-live="polite">{{ sopClassPreview }}</p>
         <label for="dicom-tag">{{ t("dicomTag") }}</label>
-        <div class="field-with-button"><input id="dicom-tag" v-model="form.tag"><button :aria-label="t('tagDictionary')" @click="openDialog('tag')">...</button></div>
+        <div class="field-with-button"><input id="dicom-tag" v-model="form.tag" @focus="focusTag"><button :aria-label="t('tagDictionary')" @click="openDialog('tag')">...</button></div>
+        <p v-if="tagPreview !== null" class="criteria-name-preview" aria-live="polite">{{ tagPreview }}</p>
         <label for="private-creator">{{ t("privateCreator") }}</label><input id="private-creator" v-model="form.private_creator">
         <label for="tag-value">{{ t("tagValue") }}</label>
         <input id="tag-value" v-model="form.value" :aria-invalid="regexValidation === 'invalid' ? 'true' : undefined"

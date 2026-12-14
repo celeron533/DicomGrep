@@ -144,7 +144,11 @@ fn parse_tag(text: &str) -> Result<TagArgument, String> {
         PrivateTag::parse(text, "placeholder")?;
         Ok(TagArgument::Private(text.trim().to_owned()))
     } else {
-        text.trim()
+        let text = text.trim();
+        text.strip_prefix('(')
+            .and_then(|inner| inner.strip_suffix(')'))
+            .filter(|inner| inner.len() == 8)
+            .unwrap_or(text)
             .parse()
             .map(TagArgument::Numeric)
             .map_err(|error| format!("invalid DICOM Tag: {error}"))
@@ -348,7 +352,7 @@ mod tests {
 
     #[test]
     fn tag_formats_and_numeric_pattern_are_supported() {
-        for text in ["(0010,0010)", "0010,0010", "00100010"] {
+        for text in ["(0010,0010)", "0010,0010", "00100010", "(00100010)"] {
             let criteria =
                 Arguments::try_parse_from(["dicom-grep", "--tag", text, "--pattern", "2"])
                     .unwrap()
