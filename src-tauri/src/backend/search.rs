@@ -153,6 +153,12 @@ fn start_search_impl(
     {
         return Err("There are no results to search".into());
     }
+    if !in_results {
+        search.path_output_root = Some(
+            dicom_grep_core::PathOutputRoot::new(&criteria.search_path)
+                .map_err(|error| format!("Could not resolve search directory: {error}")),
+        );
+    }
     let service = search.service.take().unwrap_or_default();
     let token = CancellationToken::default();
     search.generation = search.generation.wrapping_add(1);
@@ -522,15 +528,33 @@ mod tests {
                 .is_some()
         );
         settings.value = "John".into();
+        settings.search_path = dir.path().join("unused").to_string_lossy().into();
         start_search_impl(&backend, &mut settings, true).unwrap();
         wait_for_search(&backend);
         let search = lock(&backend.search).unwrap();
         assert_eq!(search.total, 1);
         assert_eq!(search.results.len(), 1);
         assert_ne!(generation, search.generation);
+        let paths = search
+            .service
+            .as_ref()
+            .unwrap()
+            .matched_filenames()
+            .to_vec();
+        let root = search
+            .path_output_root
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone();
         drop(search);
         assert!(result_target(&backend, generation, 0).is_err());
         fs::remove_file(&smith).unwrap();
+        assert_eq!(
+            root.format_paths(&paths).unwrap(),
+            vec![smith.to_str().unwrap()]
+        );
         fs::write(&export, "preserved").unwrap();
         assert!(export_to(&export, &criteria, &paths, &control, |_| Ok(()), || Ok(())).is_err());
         assert_eq!(fs::read_to_string(export).unwrap(), "preserved");

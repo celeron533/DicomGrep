@@ -1,6 +1,6 @@
 export const en = {
   language: "Language", system: "System", english: "English", chinese: "简体中文",
-  file: "File", view: "View", help: "Help", exportResults: "Export results", textFiles: "Text files", exit: "Exit",
+  file: "File", view: "View", help: "Help", exportResults: "Export results", exportPaths: "Export matching file paths", textFiles: "Text files", exit: "Exit",
   about: "About", theme: "Theme", light: "Light", dark: "Dark", highContrast: "High contrast",
   fontSize: "Font size", small: "Small", fontDefault: "Default", large: "Large", extraLarge: "Extra large",
   searchCriteria: "Search criteria", searchPath: "Search path", chooseFolder: "Choose folder",
@@ -39,7 +39,7 @@ export const en = {
   searchCancelled: "Search cancelled", searchFailed: "Search failed",
   exportedTo: "Exported results to {path}", copiedName: "Copied file name", copiedPath: "Copied full path",
   exportProgress: "Exporting results", exportProgressCount: "{completed} of {total} files processed",
-  exportCancelling: "Cancelling; waiting for the current file to finish…", exportSaving: "Saving export…",
+  exportCancelling: "Cancelling; waiting for the current file to finish…", exportPathsCancelling: "Cancelling export…", exportSaving: "Saving export…",
   memoryTooltip: "Process memory usage: {value}", memoryUnavailable: "Memory unavailable", unknownTag: "Unknown Tag",
   errorThemeRestore: "Could not change or restore theme", errorTheme: "Could not change theme",
   errorSaveSettings: "Could not save settings", errorDictionary: "Could not load dictionary",

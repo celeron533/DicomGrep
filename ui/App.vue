@@ -25,7 +25,8 @@ type UidEntry = { UID: string; Name: string; Keyword: string; Type: string; IsRe
 type Snapshot = { generation: number; working: boolean; total: number; searched: number; matches: number; current: string; status: string; issue_count: number; issues: string[]; results: FileRow[] };
 type ExportProgress = { phase: "started"; total: number } | { phase: "processing"; completed: number; total: number } | { phase: "saving"; total: number };
 type ExportResult = { status: "saved"; path: string } | { status: "cancelled" | "dismissed" };
-type ExportSession = { id: string; phase: "choosing" | "processing" | "saving"; completed: number; total: number; cancelling: boolean; cancelError: unknown | null; cancelOnStart: boolean };
+type ExportKind = "details" | "paths";
+type ExportSession = { id: string; kind: ExportKind; phase: "choosing" | "processing" | "saving"; completed: number; total: number; cancelling: boolean; cancelError: unknown | null; cancelOnStart: boolean };
 type UpdateStatus = "idle" | "checking" | "current" | "available" | "error";
 type UpdateError = { key: "errorUpdateNetwork" | "errorUpdateTimeout" | "errorUpdateHttp" | "errorUpdateNoRelease" | "errorUpdateResponse"; status?: number };
 
@@ -203,7 +204,7 @@ function synchronizeLanguage() {
     file: t("file"), view: t("view"), help: t("help"), theme: t("theme"), language: t("language"),
     system: t("system"), english: t("english"), chinese: t("chinese"), light: t("light"), dark: t("dark"), highContrast: t("highContrast"),
     fontSize: t("fontSize"), small: t("small"), fontDefault: t("fontDefault"), large: t("large"), extraLarge: t("extraLarge"),
-    exportResults: t("exportResults"), exit: t("exit"), about: t("about"),
+    exportResults: t("exportResults"), exportPaths: t("exportPaths"), exit: t("exit"), about: t("about"),
   };
   const language = form.language;
   languageQueue = languageQueue.then(async () => {
@@ -686,16 +687,16 @@ async function chooseFolder() {
     if (path !== null) form.search_path = path;
   } catch (cause) { showError("errorChooseFolder", cause); }
 }
-async function exportResults() {
+async function exportResults(kind: ExportKind) {
   if (exportSession.value || closing || launching.value || state.working || dialog.value?.open) return;
-  const session: ExportSession = reactive({ id: `${Date.now()}-${++exportSequence}`, phase: "choosing", completed: 0, total: 0, cancelling: false, cancelError: null, cancelOnStart: false });
+  const session: ExportSession = reactive({ id: `${Date.now()}-${++exportSequence}`, kind, phase: "choosing", completed: 0, total: 0, cancelling: false, cancelError: null, cancelOnStart: false });
   exportSession.value = session;
   void updateExportMenu(false);
-  exportTask = runExport(session);
+  exportTask = runExport(session, kind);
   await exportTask;
 }
 
-async function runExport(session: ExportSession) {
+async function runExport(session: ExportSession, kind: ExportKind) {
   let success = true;
   let exportError: unknown;
   const progress = new Channel<ExportProgress>();
@@ -716,7 +717,7 @@ async function runExport(session: ExportSession) {
     }
   };
   try {
-    const result = await invoke<ExportResult>("export_results", { textFileLabel: t("textFiles"), jobId: session.id, progress });
+    const result = await invoke<ExportResult>("export_results", { textFileLabel: t("textFiles"), jobId: session.id, progress, kind });
     if (result.status === "saved") state.status = `Exported results to ${result.path}`;
   } catch (cause) { success = false; exportError = cause; }
   finally {
@@ -841,7 +842,8 @@ onMounted(async () => {
     fontSizeReady = true;
     synchronizeFontSize();
     listeners.push(await listen("open-about", () => void openDialog("about")));
-    listeners.push(await listen("export-results", () => void exportResults()));
+    listeners.push(await listen("export-results", () => void exportResults("details")));
+    listeners.push(await listen("export-paths", () => void exportResults("paths")));
     listeners.push(await listen("exit-requested", () => void exitApp()));
     listeners.push(await getCurrentWindow().onCloseRequested(async event => {
       event.preventDefault();
@@ -992,7 +994,7 @@ onBeforeUnmount(() => {
         <p>{{ t("exportProgressCount", { completed: exportSession.completed, total: exportSession.total }) }}</p>
         <progress class="export-progress" :value="exportSession.completed" :max="Math.max(1, exportSession.total)"
                   :aria-label="t('exportProgress')" :aria-valuetext="t('exportProgressCount', { completed: exportSession.completed, total: exportSession.total })"></progress>
-        <p v-if="exportSession.cancelling || exportSession.phase === 'saving'">{{ exportSession.cancelling ? t("exportCancelling") : t("exportSaving") }}</p>
+        <p v-if="exportSession.cancelling || exportSession.phase === 'saving'">{{ exportSession.cancelling ? t(exportSession.kind === "paths" ? "exportPathsCancelling" : "exportCancelling") : t("exportSaving") }}</p>
         <p v-if="exportSession.cancelError !== null" role="alert">{{ t("errorCancelExport") }}: {{ String(exportSession.cancelError) }}</p>
         <div class="export-actions"><button :disabled="exportSession.cancelling" @click="cancelExport">{{ t("cancel") }}</button></div>
       </template>

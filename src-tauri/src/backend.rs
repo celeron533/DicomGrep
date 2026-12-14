@@ -190,6 +190,7 @@ struct SearchState {
     working: bool,
     cancellation: Option<CancellationToken>,
     criteria: Option<SearchCriteria>,
+    path_output_root: Option<Result<dicom_grep_core::PathOutputRoot, String>>,
     results: Vec<FileRow>,
     paths: Vec<PathBuf>,
     total: usize,

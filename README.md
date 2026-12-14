@@ -103,11 +103,11 @@ and checks the expression before changing the current results.
 If a background search panics and unwinds, the GUI reports the failure and
 discards its partial results. A new search can then be started.
 
-The GUI also supports sorting results, exporting matching filenames, resizing
-panes and table columns, and opening a matching file's context menu for file
-and folder actions. Export rereads matching files; inaccessible or changed
-files are reported as errors. Export files contain patient data and should be
-handled accordingly.
+The GUI also supports sorting results, exporting results or matching file
+paths, resizing panes and table columns, and opening a matching file's context
+menu for file and folder actions. The results export rereads matching files;
+inaccessible or changed files are reported as errors. Export files may contain
+sensitive data and should be handled accordingly.
 
 Click a column header to sort; each new search returns the table to search
 order. Headers remain visible while scrolling. Drag a column edge to resize it;
@@ -117,9 +117,13 @@ or Home/End. The progress bar shows matching files in dark blue and searched
 files without matches in light blue; the remaining portion represents
 unsearched files.
 
-The native File menu provides text export and Exit. Export is available after a
-search finishes with matches. A dialog shows the number of files processed and
-allows cancellation; cancellation waits for the current file and discards the
+The native File menu provides separate text exports for result details and
+matching file paths, and Exit. Export is available after a search finishes
+with matches, including partial results after cancellation. The path export
+uses the current search result snapshot without re-reading file contents,
+including after **Search in Results**. It writes one absolute path per line,
+without resolving symbolic links; order is unspecified. A dialog shows the
+number of files processed and allows cancellation; cancellation discards the
 temporary export without replacing an existing destination. About is available
 from Help. Its **Check for updates** button checks the latest stable GitHub
 Release and offers a link when a newer version is available; it does not
@@ -199,6 +203,7 @@ All options:
 | `-w, --whole-word` | Anchor the pattern with `^` and `$` | Off |
 | `-j, --threads` | Parallel search threads; `0` selects logical CPU count | `0` |
 | `--pattern` | `Normal`, `Wildcard`, or `Regex` (also `0`, `1`, `2`) | `Normal` |
+| `--paths-only` | Output only absolute paths of matching files, one per line | Off |
 | `-l, --lookup` | List a dictionary (`DICT`, `PRIVATE`, or `UID`) instead of searching; `0` and `1` also select `DICT` and `UID` | None |
 | `-h, --help` | Show usage | |
 | `-V, --version` | Show version | |
@@ -219,6 +224,13 @@ Search output includes the criteria, file count, matched filenames, and a
 completion message. File and directory errors go to stderr. Matching filenames
 are printed when the search finishes, in unspecified order. Ctrl+C requests
 cancellation and prints partial results after in-progress files finish.
+
+With `--paths-only`, stdout contains only matching absolute paths, one per
+line; zero matches produce empty stdout. Warnings and errors remain on stderr,
+and exit codes are unchanged. This option cannot be combined with `--lookup`.
+Both the CLI path output and GUI path export use UTF-8 with LF line endings,
+deduplicate paths, and fail if a path contains a carriage return or newline or
+cannot be represented as UTF-8. Symbolic links are not resolved.
 
 Exit codes: `0` for successful search (including zero matches), lookup, help,
 or version; `1` for invalid directories/expressions or file/directory read

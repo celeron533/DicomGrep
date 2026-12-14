@@ -1,7 +1,7 @@
 use clap::{Parser, ValueEnum};
 use dicom_grep_core::{
-    CancellationToken, CompleteReason, Dictionary, MatchPattern, PROJECT_HOMEPAGE, PrivateTag,
-    SearchCriteria, SearchService, Tag,
+    CancellationToken, CompleteReason, Dictionary, MatchPattern, PROJECT_HOMEPAGE, PathOutputRoot,
+    PrivateTag, SearchCriteria, SearchService, Tag,
 };
 use std::{
     io::{self, Write},
@@ -27,6 +27,12 @@ struct Arguments {
         help = "List the DICOM Tag, private Tag, or UID dictionary without searching"
     )]
     lookup: Option<lookup::LookupType>,
+    #[arg(
+        long,
+        conflicts_with = "lookup",
+        help = "Print only absolute paths of matching files"
+    )]
+    paths_only: bool,
     #[arg(
         short = 'd',
         long = "dir",
@@ -175,50 +181,59 @@ fn run(arguments: Arguments) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if !std::fs::metadata(&criteria.search_path)?.is_dir() {
         return Err("--dir must refer to a directory".into());
     }
+    let path_root = if arguments.paths_only {
+        Some(PathOutputRoot::new(&criteria.search_path)?)
+    } else {
+        None
+    };
     let cancellation = CancellationToken::default();
     let handle = cancellation.clone();
     ctrlc::set_handler(move || handle.cancel())?;
     let mut output = io::BufWriter::new(io::stdout());
-    writeln!(
-        output,
-        "DicomGrep CLI - DicomGrep Command Line Interface (Rust)"
-    )?;
-    writeln!(output, "> Project homepage: {PROJECT_HOMEPAGE}")?;
-    writeln!(output, "> SearchPath={}", criteria.search_path.display())?;
-    writeln!(output, "> FileTypes={}", criteria.file_types)?;
-    writeln!(
-        output,
-        "> IncludeSubfolders={}",
-        criteria.include_subfolders
-    )?;
-    writeln!(
-        output,
-        "> SearchSopClassUid={}",
-        criteria.search_sop_class_uid
-    )?;
-    writeln!(
-        output,
-        "> SearchTag={}",
-        criteria
-            .search_tag
-            .map(|tag| tag.to_string())
-            .or_else(|| criteria.private_tag.as_ref().map(PrivateTag::tag_string))
-            .unwrap_or_default()
-    )?;
-    if let Some(private) = &criteria.private_tag {
-        writeln!(output, "> PrivateCreator={}", private.creator)?;
+    if !arguments.paths_only {
+        writeln!(
+            output,
+            "DicomGrep CLI - DicomGrep Command Line Interface (Rust)"
+        )?;
+        writeln!(output, "> Project homepage: {PROJECT_HOMEPAGE}")?;
+        writeln!(output, "> SearchPath={}", criteria.search_path.display())?;
+        writeln!(output, "> FileTypes={}", criteria.file_types)?;
+        writeln!(
+            output,
+            "> IncludeSubfolders={}",
+            criteria.include_subfolders
+        )?;
+        writeln!(
+            output,
+            "> SearchSopClassUid={}",
+            criteria.search_sop_class_uid
+        )?;
+        writeln!(
+            output,
+            "> SearchTag={}",
+            criteria
+                .search_tag
+                .map(|tag| tag.to_string())
+                .or_else(|| criteria.private_tag.as_ref().map(PrivateTag::tag_string))
+                .unwrap_or_default()
+        )?;
+        if let Some(private) = &criteria.private_tag {
+            writeln!(output, "> PrivateCreator={}", private.creator)?;
+        }
+        writeln!(output, "> SearchText={}", criteria.search_text)?;
+        writeln!(output, "> MatchPattern={:?}", criteria.match_pattern)?;
+        writeln!(output, "> CaseSensitive={}", criteria.case_sensitive)?;
+        writeln!(output, "> WholeWord={}", criteria.whole_word)?;
+        writeln!(output, "> SearchThreads={}", criteria.search_threads)?;
+        output.flush()?;
     }
-    writeln!(output, "> SearchText={}", criteria.search_text)?;
-    writeln!(output, "> MatchPattern={:?}", criteria.match_pattern)?;
-    writeln!(output, "> CaseSensitive={}", criteria.case_sensitive)?;
-    writeln!(output, "> WholeWord={}", criteria.whole_word)?;
-    writeln!(output, "> SearchThreads={}", criteria.search_threads)?;
-    output.flush()?;
     let output = std::sync::Mutex::new(output);
     let output_error = std::sync::Mutex::new(None);
     let report =
         SearchService::default().search_with_events(&criteria, &cancellation, |event| {
-            if let dicom_grep_core::SearchEvent::FileListCompleted(files) = event {
+            if let dicom_grep_core::SearchEvent::FileListCompleted(files) = event
+                && !arguments.paths_only
+            {
                 let mut writer = output.lock().expect("output lock poisoned");
                 let result = writeln!(writer, "> Search in {} files...", files.len())
                     .and_then(|_| writer.flush());
@@ -235,17 +250,39 @@ fn run(arguments: Arguments) -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Err(error.into());
     }
     let mut output = output.into_inner().expect("output lock poisoned");
-    for result in &report.matches {
-        writeln!(output, "{}", result.full_filename.display())?;
+    if arguments.paths_only {
+        for issue in &report.issues {
+            eprintln!("{}: {}", issue.path.display(), issue.message);
+        }
     }
-    for issue in &report.issues {
-        eprintln!("{}: {}", issue.path.display(), issue.message);
+    if let Some(root) = path_root {
+        let paths: Vec<_> = report
+            .matches
+            .iter()
+            .map(|result| result.full_filename.clone())
+            .collect();
+        for path in root.format_paths(&paths).map_err(io::Error::other)? {
+            writeln!(output, "{path}")?;
+        }
+    } else {
+        for result in &report.matches {
+            writeln!(output, "{}", result.full_filename.display())?;
+        }
+    }
+    if !arguments.paths_only {
+        for issue in &report.issues {
+            eprintln!("{}: {}", issue.path.display(), issue.message);
+        }
     }
     let code = if report.reason == CompleteReason::UserCancelled {
-        writeln!(output, "> Search cancelled.")?;
+        if !arguments.paths_only {
+            writeln!(output, "> Search cancelled.")?;
+        }
         ExitCode::from(130)
     } else {
-        writeln!(output, "> Search completed.")?;
+        if !arguments.paths_only {
+            writeln!(output, "> Search completed.")?;
+        }
         if report.issues.is_empty() {
             ExitCode::SUCCESS
         } else {

@@ -2,7 +2,7 @@ import type { MessageKey } from "./en";
 
 export const zhCN: Record<MessageKey, string> = {
   language: "语言", system: "跟随系统", english: "English", chinese: "简体中文",
-  file: "文件", view: "视图", help: "帮助", exportResults: "导出结果", textFiles: "文本文件", exit: "退出",
+  file: "文件", view: "视图", help: "帮助", exportResults: "导出结果", exportPaths: "导出匹配文件路径", textFiles: "文本文件", exit: "退出",
   about: "关于", theme: "主题", light: "明亮", dark: "暗黑", highContrast: "高对比",
   fontSize: "字号", small: "小", fontDefault: "默认", large: "大", extraLarge: "特大",
   searchCriteria: "搜索条件", searchPath: "搜索路径", chooseFolder: "选择文件夹",
@@ -41,7 +41,7 @@ export const zhCN: Record<MessageKey, string> = {
   searchCancelled: "搜索已取消", searchFailed: "搜索失败",
   exportedTo: "结果已导出至 {path}", copiedName: "已复制文件名", copiedPath: "已复制完整路径",
   exportProgress: "正在导出结果", exportProgressCount: "已处理 {completed} / {total} 个文件",
-  exportCancelling: "正在取消，等待当前文件处理完成…", exportSaving: "正在保存导出文件…",
+  exportCancelling: "正在取消，等待当前文件处理完成…", exportPathsCancelling: "正在取消导出…", exportSaving: "正在保存导出文件…",
   memoryTooltip: "进程内存使用量：{value}", memoryUnavailable: "内存信息不可用", unknownTag: "未知标签",
   errorThemeRestore: "无法更改或恢复主题", errorTheme: "无法更改主题",
   errorSaveSettings: "无法保存设置", errorDictionary: "无法加载字典",
