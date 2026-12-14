@@ -2,10 +2,11 @@ use super::common::{sample_object, write_object};
 use dicom_core::{DataElement, Length, Tag, VR, value::Value};
 use dicom_dictionary_std::{tags, uids};
 use dicom_grep_core::{
-    CancellationToken, MatchPattern, PrivateTag, SearchCriteria, SearchError, SearchService,
-    TagCondition, TagExpression, TagSelector,
+    CancellationToken, MatchPattern, PrivateTag, SearchCriteria, SearchError, SearchProgressEvent,
+    SearchService, TagCondition, TagExpression, TagSelector,
 };
 use dicom_object::InMemDicomObject;
+use std::sync::Mutex;
 
 fn condition(selector: TagSelector, value: &str) -> TagExpression {
     TagExpression::Condition(TagCondition {
@@ -110,6 +111,27 @@ fn overlapping_conditions_report_an_element_only_once_and_legacy_search_is_uncha
         combined.matches[0].items[0].tag,
         legacy.matches[0].items[0].tag
     );
+
+    let rows = Mutex::new(Vec::new());
+    SearchService::default()
+        .search_expression_streaming_with_options(
+            &criteria,
+            &expression,
+            &CancellationToken::default(),
+            true,
+            |event| {
+                if let SearchProgressEvent::FileCompleted {
+                    result: Some(file), ..
+                } = event
+                {
+                    rows.lock()
+                        .unwrap()
+                        .push((file.match_count, file.items.len()));
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(rows.into_inner().unwrap(), vec![(1, 0)]);
 }
 
 #[test]

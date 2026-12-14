@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref, computed, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, computed, watch } from "vue";
 import { resolveLocale, translate, type LanguagePreference } from "./i18n";
 import type { MessageKey } from "./locales/en";
 import { compareVersions } from "./releaseVersion.mjs";
@@ -96,6 +96,8 @@ const columnLabels = computed(() => {
 const activeDialog = ref<DialogKind | null>(null);
 const dialog = ref<HTMLDialogElement | null>(null);
 const expressionDraft = ref<SearchNode>({ kind: "group", operator: "and", children: [] });
+const validatingExpressionDraft = shallowRef<SearchNode | null>(null);
+let expressionTagRequest = 0;
 const tagPickerPath = ref<number[] | null>(null);
 const expressionError = ref<{ key: MessageKey; path?: string } | null>(null);
 const appVersion = ref("");
@@ -667,13 +669,22 @@ async function openExpressionDialog() {
 }
 
 async function requestExpressionTag(path: number[]) {
+  const draft = expressionDraft.value;
+  const request = ++expressionTagRequest;
+  const isCurrent = () => request === expressionTagRequest && isCurrentExpressionDraft(draft);
   try {
     await loadTagDictionary();
+    if (!isCurrent()) return;
     lookupFilter.value = "";
     tagPickerPath.value = path;
   } catch (cause) {
-    showError("errorDictionary", cause);
+    if (isCurrent()) showError("errorDictionary", cause);
   }
+}
+
+function isCurrentExpressionDraft(draft: SearchNode): boolean {
+  return dialog.value?.open === true && activeDialog.value === "expression"
+    && expressionDraft.value === draft && tagPickerPath.value === null;
 }
 
 function expressionErrorText(cause: unknown): string {
@@ -692,21 +703,29 @@ function expressionErrorText(cause: unknown): string {
 }
 
 async function confirmExpression() {
+  const draft = expressionDraft.value;
+  if (!isCurrentExpressionDraft(draft) || validatingExpressionDraft.value === draft) return;
   expressionError.value = null;
+  validatingExpressionDraft.value = draft;
   const settings = snapshotSettings();
   settings.search_mode = "multiple";
-  settings.search_expression = cloneExpression(expressionDraft.value);
+  settings.search_expression = cloneExpression(draft);
   try {
     await invoke("validate_search_expression", { settings });
+    if (!isCurrentExpressionDraft(draft)) return;
     form.search_expression = settings.search_expression;
     form.search_expression_initialized = true;
     form.search_mode = "multiple";
     closeDialog();
   } catch (cause) {
-    expressionError.value = {
-      key: "expressionInvalid",
-      path: expressionErrorText(cause),
-    };
+    if (isCurrentExpressionDraft(draft)) {
+      expressionError.value = {
+        key: "expressionInvalid",
+        path: expressionErrorText(cause),
+      };
+    }
+  } finally {
+    if (validatingExpressionDraft.value === draft) validatingExpressionDraft.value = null;
   }
 }
 
@@ -1237,7 +1256,7 @@ onBeforeUnmount(() => {
         <p v-if="expressionError" class="field-error" role="alert">{{ expressionError.path }}</p>
         <div class="expression-dialog-actions">
           <button type="button" @click="closeDialog">{{ t("cancel") }}</button>
-          <button type="button" @click="confirmExpression">{{ t("applyConditions") }}</button>
+          <button type="button" :disabled="validatingExpressionDraft === expressionDraft" @click="confirmExpression">{{ t("applyConditions") }}</button>
         </div>
       </template>
       <template v-else-if="activeDialog === 'details' && inspected">

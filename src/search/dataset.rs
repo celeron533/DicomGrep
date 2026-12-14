@@ -1,5 +1,5 @@
 use super::{
-    CompiledTagExpression, ResultDicomFile, ResultDicomItem, SearchError,
+    CompiledTagCondition, CompiledTagExpression, ResultDicomFile, ResultDicomItem, SearchError,
     charset::{
         TextCharsetContext, dataset_text_charset, decode_declared_text, is_charset_sensitive_vr,
     },
@@ -116,25 +116,20 @@ pub(super) fn search_dataset_expression(
     if let Some(meta) = meta {
         for element in meta.to_element_iter() {
             if let Some(value) = element.value().primitive() {
-                let mut item = None;
-                for (index, condition) in matcher.conditions.iter().enumerate() {
-                    if matches!(condition.selector, TagSelector::Numeric(tag) if tag == element.tag())
-                        && let Some(result) = primitive_item(
-                            element.tag(),
-                            element.vr(),
-                            value,
-                            &condition.matcher,
-                            charset.as_ref(),
-                            None,
-                        )?
-                    {
-                        matched[index] = true;
-                        item.get_or_insert(result);
-                    }
-                }
-                if let Some(item) = item {
-                    items.push(|| item);
-                }
+                let tag = element.tag();
+                let selected = matcher.conditions.iter().enumerate().filter(|(_, condition)| {
+                    matches!(condition.selector, TagSelector::Numeric(wanted) if wanted == tag)
+                });
+                compare_primitive_expression(
+                    tag,
+                    element.vr(),
+                    value,
+                    charset.as_ref(),
+                    None,
+                    selected,
+                    &mut matched,
+                    &mut items,
+                )?;
             }
         }
     }
@@ -214,46 +209,40 @@ fn compare_dataset_expression(
             .conditions
             .iter()
             .enumerate()
-            .filter(|(_, condition)| selector_matches(&condition.selector, tag, creator.as_deref()))
-            .map(|(index, condition)| (index, condition));
+            .filter(|(_, condition)| {
+                selector_matches(&condition.selector, tag, creator.as_deref())
+            });
         if let Some(items) = element.value().items() {
-            let mut matching_item = None;
+            let mut any_match = false;
             for (index, condition) in selected {
                 if condition.matches_sequence {
                     matched[index] = true;
-                    matching_item.get_or_insert_with(|| ResultDicomItem {
-                        tag,
-                        value_string: format!("Count = {}", items.len()),
-                        buffer: Vec::new(),
-                        detected_vr: element.vr(),
-                        private_creator: creator.clone(),
-                    });
+                    any_match = true;
                 }
             }
-            if let Some(item) = matching_item {
-                results.push(|| item);
+            if any_match {
+                results.push(|| ResultDicomItem {
+                    tag,
+                    value_string: format!("Count = {}", items.len()),
+                    buffer: Vec::new(),
+                    detected_vr: element.vr(),
+                    private_creator: creator,
+                });
             }
             for item in items {
                 compare_dataset_expression(item, matcher, charset.as_ref(), matched, results)?;
             }
         } else if let Some(value) = element.value().primitive() {
-            let mut matching_item = None;
-            for (index, condition) in selected {
-                if let Some(item) = primitive_item(
-                    tag,
-                    element.vr(),
-                    value,
-                    &condition.matcher,
-                    charset.as_ref(),
-                    creator.as_deref(),
-                )? {
-                    matched[index] = true;
-                    matching_item.get_or_insert(item);
-                }
-            }
-            if let Some(item) = matching_item {
-                results.push(|| item);
-            }
+            compare_primitive_expression(
+                tag,
+                element.vr(),
+                value,
+                charset.as_ref(),
+                creator.as_deref(),
+                selected,
+                matched,
+                results,
+            )?;
         }
     }
     Ok(())
@@ -349,22 +338,64 @@ fn compare_primitive(
     if !matches_tag(criteria, tag, private_creator) {
         return Ok(());
     }
-    if let Some(item) = primitive_item(tag, vr, value, matcher, charset, private_creator)? {
-        results.push(|| item);
-    }
-    Ok(())
+    compare_primitive_value(tag, vr, value, charset, private_creator, results, |value| {
+        value.matches(matcher)
+    })
 }
 
-fn primitive_item(
+fn compare_primitive_expression<'a>(
     tag: Tag,
     vr: VR,
     value: &PrimitiveValue,
-    matcher: &ValueMatcher,
     charset: Option<&TextCharsetContext>,
     private_creator: Option<&str>,
-) -> Result<Option<ResultDicomItem>, SearchError> {
+    selected: impl Iterator<Item = (usize, &'a CompiledTagCondition)>,
+    matched: &mut [bool],
+    results: &mut MatchedItems,
+) -> Result<(), SearchError> {
+    let mut selected = selected.peekable();
+    if selected.peek().is_none() {
+        return Ok(());
+    }
+    compare_primitive_value(tag, vr, value, charset, private_creator, results, |value| {
+        let mut any_match = false;
+        for (index, condition) in selected {
+            if value.matches(&condition.matcher) {
+                matched[index] = true;
+                any_match = true;
+            }
+        }
+        any_match
+    })
+}
+
+enum PrimitiveMatchValue<'a> {
+    Unknown(&'a str),
+    Decoded(&'a str),
+    Components(&'a [String]),
+}
+
+impl PrimitiveMatchValue<'_> {
+    fn matches(&self, matcher: &ValueMatcher) -> bool {
+        match self {
+            Self::Unknown(value) => matcher.matches_str(value),
+            Self::Decoded(value) => matcher.matches_components(value),
+            Self::Components(values) => matcher.matches(values),
+        }
+    }
+}
+
+fn compare_primitive_value(
+    tag: Tag,
+    vr: VR,
+    value: &PrimitiveValue,
+    charset: Option<&TextCharsetContext>,
+    private_creator: Option<&str>,
+    results: &mut MatchedItems,
+    matches: impl FnOnce(PrimitiveMatchValue<'_>) -> bool,
+) -> Result<(), SearchError> {
     if matches!(vr, VR::OB | VR::OF | VR::OW) || value.multiplicity() == 0 {
-        return Ok(None);
+        return Ok(());
     }
     if vr == VR::UN {
         let bytes = value.to_bytes();
@@ -382,43 +413,40 @@ fn primitive_item(
         } else {
             String::new()
         };
-        if !matcher.matches_str(&un_value) {
-            return Ok(None);
+        if matches(PrimitiveMatchValue::Unknown(&un_value)) {
+            results.push(|| ResultDicomItem {
+                tag,
+                value_string: un_value,
+                buffer: bytes.into_owned(),
+                detected_vr: vr,
+                private_creator: private_creator.map(str::to_owned),
+            });
         }
-        Ok(Some(ResultDicomItem {
-            tag,
-            value_string: un_value,
-            buffer: bytes.into_owned(),
-            detected_vr: vr,
-            private_creator: private_creator.map(str::to_owned),
-        }))
     } else if let Some(charset) = charset.filter(|_| is_charset_sensitive_vr(vr)) {
         let raw = value.to_str();
         let decoded = decode_declared_text(&raw, charset)?;
-        if !matcher.matches_components(&decoded) {
-            return Ok(None);
+        if matches(PrimitiveMatchValue::Decoded(&decoded)) {
+            results.push(|| ResultDicomItem {
+                tag,
+                buffer: decoded.as_bytes().to_vec(),
+                value_string: decoded,
+                detected_vr: vr,
+                private_creator: private_creator.map(str::to_owned),
+            });
         }
-        let buffer = decoded.as_bytes().to_vec();
-        Ok(Some(ResultDicomItem {
-            tag,
-            value_string: decoded,
-            buffer,
-            detected_vr: vr,
-            private_creator: private_creator.map(str::to_owned),
-        }))
     } else {
         let values = value.to_multi_str();
-        if !matcher.matches(&values) {
-            return Ok(None);
+        if matches(PrimitiveMatchValue::Components(&values)) {
+            results.push(|| ResultDicomItem {
+                tag,
+                value_string: values.join("\\"),
+                buffer: primitive_value_bytes(vr, value),
+                detected_vr: vr,
+                private_creator: private_creator.map(str::to_owned),
+            });
         }
-        Ok(Some(ResultDicomItem {
-            tag,
-            value_string: values.join("\\"),
-            buffer: primitive_value_bytes(vr, value),
-            detected_vr: vr,
-            private_creator: private_creator.map(str::to_owned),
-        }))
     }
+    Ok(())
 }
 
 fn primitive_value_bytes(vr: VR, value: &PrimitiveValue) -> Vec<u8> {
