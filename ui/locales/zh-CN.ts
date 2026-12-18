@@ -75,4 +75,5 @@ export const zhCN: Record<MessageKey, string> = {
   errorProjectHomepage: "无法打开项目主页",
   errorLoadProjectHomepage: "无法加载项目主页",
   errorLoadVersion: "无法加载应用版本",
+  errorSetWindowTitle: "无法设置窗口标题",
 };

@@ -1098,6 +1098,12 @@ onMounted(async () => {
   if (workspace.value) resizeObserver.observe(workspace.value);
   if (results.value) resizeObserver.observe(results.value);
   if (!isTauri()) { showError("errorBackend"); return; }
+  try { appVersion.value = await getVersion(); }
+  catch (cause) { showError("errorLoadVersion", cause); }
+  if (appVersion.value) {
+    try { await getCurrentWindow().setTitle(`DicomGrep v${appVersion.value}`); }
+    catch (cause) { showError("errorSetWindowTitle", cause); }
+  }
   try { dictionaryWarnings.value = await invoke<string[]>("dictionary_warnings"); }
   catch (cause) { showError("errorDictionaryWarnings", cause); }
   try {

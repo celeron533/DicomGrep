@@ -73,6 +73,7 @@ export const en = {
   errorProjectHomepage: "Could not open project homepage",
   errorLoadProjectHomepage: "Could not load project homepage",
   errorLoadVersion: "Could not load application version",
+  errorSetWindowTitle: "Could not set window title",
 } as const;
 
 export type MessageKey = keyof typeof en;
