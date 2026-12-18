@@ -17,6 +17,25 @@ pub struct PrivateTag {
     pub creator: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagSelector {
+    Numeric(Tag),
+    Private(PrivateTag),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagCondition {
+    pub selector: TagSelector,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagExpression {
+    Condition(TagCondition),
+    And(Vec<TagExpression>),
+    Or(Vec<TagExpression>),
+}
+
 impl PrivateTag {
     pub fn parse(tag: &str, creator: &str) -> Result<Self, String> {
         let tag = tag.trim();
@@ -24,9 +43,13 @@ impl PrivateTag {
             .strip_prefix('(')
             .and_then(|s| s.strip_suffix(')'))
             .unwrap_or(tag);
-        let (group, element) = tag
-            .split_once(',')
-            .ok_or("Private Tag must use (GGGG,xxEE)")?;
+        let (group, element) = if let Some(parts) = tag.split_once(',') {
+            parts
+        } else if tag.len() == 8 && tag.is_ascii() {
+            tag.split_at(4)
+        } else {
+            return Err("Private Tag must use (GGGG,xxEE)".into());
+        };
         if group.len() != 4
             || element.len() != 4
             || !group.is_ascii()
@@ -99,15 +122,22 @@ pub(crate) struct ValueMatcher(Option<Regex>);
 
 impl ValueMatcher {
     pub(crate) fn new(criteria: &SearchCriteria) -> Result<Self, regex::Error> {
-        if criteria.search_text.trim().is_empty() {
+        Self::with_text(criteria, &criteria.search_text)
+    }
+
+    pub(crate) fn with_text(
+        criteria: &SearchCriteria,
+        search_text: &str,
+    ) -> Result<Self, regex::Error> {
+        if search_text.trim().is_empty() {
             return Ok(Self(None));
         }
         let mut pattern = match criteria.match_pattern {
-            MatchPattern::Normal => regex::escape(&criteria.search_text),
-            MatchPattern::Wildcard => regex::escape(&criteria.search_text)
+            MatchPattern::Normal => regex::escape(search_text),
+            MatchPattern::Wildcard => regex::escape(search_text)
                 .replace(r"\*", ".*")
                 .replace(r"\?", ".{1}"),
-            MatchPattern::Regex => criteria.search_text.clone(),
+            MatchPattern::Regex => search_text.to_owned(),
         };
         if criteria.whole_word {
             if !pattern.starts_with('^') {
@@ -150,6 +180,23 @@ impl ValueMatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_tags_accept_optional_comma() {
+        let expected = PrivateTag::parse("(0011,xx01)", "ACME").unwrap();
+        for text in ["0011,xx01", "0011xx01", "(0011XX01)"] {
+            assert_eq!(PrivateTag::parse(text, "ACME").unwrap(), expected, "{text}");
+        }
+        for text in [
+            "001xx01",
+            "(0011xx01",
+            "0011,xx01)",
+            "0011,,xx01",
+            "0011xx0z",
+        ] {
+            assert!(PrivateTag::parse(text, "ACME").is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn matching_modes_follow_csharp_semantics() {

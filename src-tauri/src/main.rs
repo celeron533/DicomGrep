@@ -8,7 +8,10 @@ use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
 };
 
-struct ExportMenu(MenuItem<tauri::Wry>);
+struct ExportMenu {
+    details: MenuItem<tauri::Wry>,
+    paths: MenuItem<tauri::Wry>,
+}
 struct ThemeMenu {
     system: CheckMenuItem<tauri::Wry>,
     light: CheckMenuItem<tauri::Wry>,
@@ -68,6 +71,7 @@ struct NativeMenus {
     theme: Submenu<tauri::Wry>,
     language: Submenu<tauri::Wry>,
     export: MenuItem<tauri::Wry>,
+    export_paths: MenuItem<tauri::Wry>,
     exit: MenuItem<tauri::Wry>,
     about: MenuItem<tauri::Wry>,
 }
@@ -92,6 +96,7 @@ struct MenuLabels {
     large: String,
     extra_large: String,
     export_results: String,
+    export_paths: String,
     exit: String,
     about: String,
 }
@@ -123,6 +128,9 @@ fn set_menu_language(
         .map_err(|e| e.to_string())?;
     menu.export
         .set_text(&labels.export_results)
+        .map_err(|e| e.to_string())?;
+    menu.export_paths
+        .set_text(&labels.export_paths)
         .map_err(|e| e.to_string())?;
     menu.exit
         .set_text(&labels.exit)
@@ -248,7 +256,10 @@ fn set_theme(
 
 #[tauri::command]
 fn set_export_enabled(menu: tauri::State<'_, ExportMenu>, enabled: bool) -> Result<(), String> {
-    menu.0
+    menu.details
+        .set_enabled(enabled)
+        .map_err(|error| error.to_string())?;
+    menu.paths
         .set_enabled(enabled)
         .map_err(|error| error.to_string())
 }
@@ -299,6 +310,7 @@ fn main() {
             backend::settings::load_settings,
             backend::settings::save_settings,
             backend::search::validate_search_regex,
+            backend::search::validate_search_expression,
             backend::search::start_search,
             backend::search::cancel_search,
             backend::search::search_snapshot,
@@ -324,9 +336,16 @@ fn main() {
         ])
         .menu(|app| {
             let export = MenuItem::with_id(app, "export", "Export results", false, None::<&str>)?;
+            let export_paths = MenuItem::with_id(
+                app,
+                "export-paths",
+                "Export matching file paths",
+                false,
+                None::<&str>,
+            )?;
             let exit = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
             let about = MenuItem::with_id(app, "about", "About", true, None::<&str>)?;
-            let file = Submenu::with_items(app, "File", true, &[&export, &exit])?;
+            let file = Submenu::with_items(app, "File", true, &[&export, &export_paths, &exit])?;
             let system =
                 CheckMenuItem::with_id(app, "theme-system", "System", true, true, None::<&str>)?;
             let light =
@@ -387,7 +406,10 @@ fn main() {
             )?;
             let view = Submenu::with_items(app, "View", true, &[&theme, &language, &font_size])?;
             use tauri::Manager;
-            app.manage(ExportMenu(export.clone()));
+            app.manage(ExportMenu {
+                details: export.clone(),
+                paths: export_paths.clone(),
+            });
             app.manage(ThemeMenu {
                 system,
                 light,
@@ -417,6 +439,7 @@ fn main() {
                 theme,
                 language,
                 export,
+                export_paths,
                 exit,
                 about,
             });
@@ -433,6 +456,7 @@ fn main() {
                     theme,
                     language,
                     export,
+                    export_paths,
                     exit,
                     about,
                 });
@@ -476,10 +500,11 @@ fn main() {
                     eprintln!("Failed to send theme menu event: {error}");
                 }
             }
-            "exit" | "about" | "export" => {
+            "exit" | "about" | "export" | "export-paths" => {
                 let name = match event.id().as_ref() {
                     "exit" => "exit-requested",
                     "about" => "open-about",
+                    "export-paths" => "export-paths",
                     _ => "export-results",
                 };
                 if let Err(error) = app.emit(name, ()) {

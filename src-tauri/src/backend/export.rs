@@ -1,6 +1,6 @@
 use super::{Backend, ExportControl, ExportJob, lock};
 use dicom_grep_core::{SearchCriteria, SearchService};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     io::{BufWriter, Write},
     path::{Path, PathBuf},
@@ -25,15 +25,23 @@ pub enum ExportResult {
     Dismissed,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportKind {
+    Details,
+    Paths,
+}
+
 #[tauri::command]
 pub async fn export_results(
     state: State<'_, Backend>,
     text_file_label: String,
     job_id: String,
     progress: Channel<ExportProgress>,
+    kind: ExportKind,
 ) -> Result<ExportResult, String> {
     let control = begin_export(&state, &job_id)?;
-    let result = export_results_impl(&state, text_file_label, control, progress).await;
+    let result = export_results_impl(&state, text_file_label, control, progress, kind).await;
     let mut active = lock(&state.export)?;
     if active.as_ref().is_some_and(|job| job.id == job_id) {
         *active = None;
@@ -59,8 +67,9 @@ async fn export_results_impl(
     text_file_label: String,
     control: Arc<Mutex<ExportControl>>,
     progress: Channel<ExportProgress>,
+    kind: ExportKind,
 ) -> Result<ExportResult, String> {
-    let (paths, criteria) = {
+    let (paths, criteria, expression, root) = {
         let search = lock(&state.search)?;
         if search.working || search.results.is_empty() {
             return Err("No completed results to export".into());
@@ -77,11 +86,25 @@ async fn export_results_impl(
                 .criteria
                 .clone()
                 .ok_or("Search criteria are unavailable")?,
+            search.expression.clone(),
+            search.path_output_root.clone(),
         )
+    };
+    let formatted_paths = match kind {
+        ExportKind::Details => None,
+        ExportKind::Paths => Some(
+            root.ok_or("Search path is unavailable")??
+                .format_paths(&paths)?,
+        ),
+    };
+    let total = formatted_paths.as_ref().map_or(paths.len(), Vec::len);
+    let default_name = match kind {
+        ExportKind::Details => "dicom-grep-results.txt",
+        ExportKind::Paths => "dicom-grep-paths.txt",
     };
     let Some(path) = rfd::AsyncFileDialog::new()
         .add_filter(&text_file_label, &["txt"])
-        .set_file_name("dicom-grep-results.txt")
+        .set_file_name(default_name)
         .save_file()
         .await
         .map(|file| file.path().to_path_buf())
@@ -89,22 +112,23 @@ async fn export_results_impl(
         return Ok(ExportResult::Dismissed);
     };
     progress
-        .send(ExportProgress::Started { total: paths.len() })
+        .send(ExportProgress::Started { total })
         .map_err(|e| format!("Could not report export progress: {e}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut last_update = Instant::now();
-        let result = export_to(
+        let format = match &formatted_paths {
+            Some(formatted) => ExportFormat::Paths(formatted),
+            None => ExportFormat::Details(&criteria, expression.as_ref()),
+        };
+        let result = export_to_impl(
             &path,
-            &criteria,
             &paths,
+            format,
             &control,
             |completed| {
-                if completed == paths.len() || last_update.elapsed() >= Duration::from_millis(100) {
+                if completed == total || last_update.elapsed() >= Duration::from_millis(100) {
                     progress
-                        .send(ExportProgress::Processing {
-                            completed,
-                            total: paths.len(),
-                        })
+                        .send(ExportProgress::Processing { completed, total })
                         .map_err(|e| format!("Could not report export progress: {e}"))?;
                     last_update = Instant::now();
                 }
@@ -112,7 +136,7 @@ async fn export_results_impl(
             },
             || {
                 progress
-                    .send(ExportProgress::Saving { total: paths.len() })
+                    .send(ExportProgress::Saving { total })
                     .map_err(|e| format!("Could not report export progress: {e}"))
             },
         )?;
@@ -162,10 +186,50 @@ fn begin_export_commit(control: &Mutex<ExportControl>) -> Result<bool, String> {
     Ok(true)
 }
 
+#[cfg(test)]
 pub(super) fn export_to(
     path: &Path,
     criteria: &SearchCriteria,
     paths: &[PathBuf],
+    control: &Mutex<ExportControl>,
+    report: impl FnMut(usize) -> Result<(), String>,
+    saving: impl FnMut() -> Result<(), String>,
+) -> Result<bool, String> {
+    export_to_with_expression(path, criteria, None, paths, control, report, saving)
+}
+
+#[cfg(test)]
+pub(super) fn export_to_with_expression(
+    path: &Path,
+    criteria: &SearchCriteria,
+    expression: Option<&dicom_grep_core::TagExpression>,
+    paths: &[PathBuf],
+    control: &Mutex<ExportControl>,
+    mut report: impl FnMut(usize) -> Result<(), String>,
+    mut saving: impl FnMut() -> Result<(), String>,
+) -> Result<bool, String> {
+    export_to_impl(
+        path,
+        paths,
+        ExportFormat::Details(criteria, expression),
+        control,
+        &mut report,
+        &mut saving,
+    )
+}
+
+enum ExportFormat<'a> {
+    Details(
+        &'a SearchCriteria,
+        Option<&'a dicom_grep_core::TagExpression>,
+    ),
+    Paths(&'a [String]),
+}
+
+fn export_to_impl(
+    path: &Path,
+    paths: &[PathBuf],
+    format: ExportFormat<'_>,
     control: &Mutex<ExportControl>,
     mut report: impl FnMut(usize) -> Result<(), String>,
     mut saving: impl FnMut() -> Result<(), String>,
@@ -173,17 +237,51 @@ pub(super) fn export_to(
     if lock(control)?.cancelled {
         return Ok(false);
     }
-    if let Ok(destination) = path.canonicalize() {
-        for source in paths {
-            if lock(control)?.cancelled {
-                return Ok(false);
+    match &format {
+        ExportFormat::Details(_, _) => {
+            if let Ok(destination) = path.canonicalize() {
+                for source in paths {
+                    if lock(control)?.cancelled {
+                        return Ok(false);
+                    }
+                    if source
+                        .canonicalize()
+                        .map_err(|e| format!("Could not access {}: {e}", source.display()))?
+                        == destination
+                    {
+                        return Err("Cannot overwrite a matching DICOM file".into());
+                    }
+                }
             }
-            if source
-                .canonicalize()
-                .map_err(|e| format!("Could not access {}: {e}", source.display()))?
-                == destination
-            {
-                return Err("Cannot overwrite a matching DICOM file".into());
+        }
+        ExportFormat::Paths(formatted) => {
+            let absolute_destination = std::path::absolute(path)
+                .map_err(|e| format!("Could not resolve export path: {e}"))?;
+            let destination = match path.canonicalize() {
+                Ok(path) => Some(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(format!("Could not access export destination: {error}")),
+            };
+            for source in formatted.iter().map(Path::new) {
+                if lock(control)?.cancelled {
+                    return Ok(false);
+                }
+                if source == absolute_destination {
+                    return Err("Cannot overwrite a matching DICOM file".into());
+                }
+                let Some(destination) = &destination else {
+                    continue;
+                };
+                match source.canonicalize() {
+                    Ok(source) if &source == destination => {
+                        return Err("Cannot overwrite a matching DICOM file".into());
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!("Could not access {}: {error}", source.display()));
+                    }
+                }
             }
         }
     }
@@ -192,33 +290,52 @@ pub(super) fn export_to(
         .map_err(|e| format!("Could not create export: {e}"))?;
     let write_result = (|| -> Result<bool, String> {
         let mut writer = BufWriter::new(file.as_file_mut());
-        writeln!(
-            writer,
-            "{} match files on {}",
-            paths.len(),
-            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
-        )
-        .map_err(|e| e.to_string())?;
-        for (index, path) in paths.iter().enumerate() {
+        if matches!(format, ExportFormat::Details(_, _)) {
+            writeln!(
+                writer,
+                "{} match files on {}",
+                paths.len(),
+                chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let total = match &format {
+            ExportFormat::Details(_, _) => paths.len(),
+            ExportFormat::Paths(formatted) => formatted.len(),
+        };
+        for index in 0..total {
             if lock(control)?.cancelled {
                 return Ok(false);
             }
-            let file = SearchService::inspect_file(criteria, path)
-                .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
-                .ok_or_else(|| format!("File no longer matches: {}", path.display()))?;
-            writeln!(
-                writer,
-                "{} | {} | {} | {} | matches:{}",
-                file.full_filename.display(),
-                file.sop_class_uid.as_deref().unwrap_or(""),
-                file.sop_class_name.as_deref().unwrap_or(""),
-                file.patient_name,
-                file.items.len()
-            )
-            .map_err(|e| e.to_string())?;
-            for item in file.items {
-                writeln!(writer, "    {} | {}", item.tag, item.value_string)
+            match &format {
+                ExportFormat::Details(criteria, expression) => {
+                    let path = &paths[index];
+                    let file = match expression {
+                        Some(expression) => {
+                            SearchService::inspect_file_expression(criteria, expression, path)
+                        }
+                        None => SearchService::inspect_file(criteria, path),
+                    }
+                    .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
+                    .ok_or_else(|| format!("File no longer matches: {}", path.display()))?;
+                    writeln!(
+                        writer,
+                        "{} | {} | {} | {} | matches:{}",
+                        file.full_filename.display(),
+                        file.sop_class_uid.as_deref().unwrap_or(""),
+                        file.sop_class_name.as_deref().unwrap_or(""),
+                        file.patient_name,
+                        file.items.len()
+                    )
                     .map_err(|e| e.to_string())?;
+                    for item in file.items {
+                        writeln!(writer, "    {} | {}", item.tag, item.value_string)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                ExportFormat::Paths(formatted) => {
+                    writeln!(writer, "{}", formatted[index]).map_err(|e| e.to_string())?;
+                }
             }
             if lock(control)?.cancelled {
                 return Ok(false);
@@ -275,9 +392,121 @@ pub(super) fn export_to(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Settings, test_support::write_dicom};
+    use super::super::{
+        GroupOperator, SearchMode, SearchNode, Settings, test_support::write_dicom,
+    };
     use super::*;
     use std::{fs, thread};
+
+    #[test]
+    fn path_export_uses_snapshot_and_preserves_destination_on_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.dcm");
+        let second = dir.path().join("second.dcm");
+        write_dicom(&first, "Smith^John");
+        write_dicom(&second, "Smith^Jane");
+        let paths = vec![first.clone(), second.clone()];
+        let root = dicom_grep_core::PathOutputRoot::new(dir.path()).unwrap();
+        let formatted = root.format_paths(&paths).unwrap();
+        fs::remove_file(&first).unwrap();
+        fs::write(&second, b"changed").unwrap();
+        let destination = dir.path().join("result.txt");
+        fs::write(&destination, "original").unwrap();
+
+        let control = Mutex::new(ExportControl::default());
+        assert!(
+            !export_to_impl(
+                &destination,
+                &paths,
+                ExportFormat::Paths(&formatted),
+                &control,
+                |_| {
+                    lock(&control)?.cancelled = true;
+                    Ok(())
+                },
+                || Ok(())
+            )
+            .unwrap()
+        );
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "original");
+
+        let control = Mutex::new(ExportControl::default());
+        assert!(
+            export_to_impl(
+                &destination,
+                &paths,
+                ExportFormat::Paths(&formatted),
+                &control,
+                |_| Ok(()),
+                || Ok(())
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(&destination).unwrap(),
+            format!("{}\n{}\n", formatted[0], formatted[1])
+        );
+        assert!(
+            export_to_impl(
+                &second,
+                &paths,
+                ExportFormat::Paths(&formatted),
+                &Mutex::new(ExportControl::default()),
+                |_| Ok(()),
+                || Ok(())
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&second).unwrap(), b"changed");
+        assert!(
+            export_to_impl(
+                &first,
+                &paths,
+                ExportFormat::Paths(&formatted),
+                &Mutex::new(ExportControl::default()),
+                |_| Ok(()),
+                || Ok(())
+            )
+            .is_err()
+        );
+        assert!(!first.exists());
+    }
+
+    #[test]
+    fn details_export_reinspects_using_the_expression_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("patient.dcm");
+        write_dicom(&source, "Smith^John");
+        let settings = Settings {
+            pattern: "Normal".into(),
+            search_mode: SearchMode::Multiple,
+            search_expression: SearchNode::Group {
+                operator: GroupOperator::And,
+                children: vec![SearchNode::Condition {
+                    tag: "(0010,0010)".into(),
+                    private_creator: String::new(),
+                    value: "Smith".into(),
+                }],
+            },
+            ..Default::default()
+        };
+        let (criteria, expression) = settings.search_request(false).unwrap();
+        let destination = dir.path().join("result.txt");
+        let control = Mutex::new(ExportControl::default());
+        export_to_with_expression(
+            &destination,
+            &criteria,
+            expression.as_ref(),
+            &[source],
+            &control,
+            |_| Ok(()),
+            || Ok(()),
+        )
+        .unwrap();
+        let text = fs::read_to_string(destination).unwrap();
+        assert!(text.contains("matches:1"));
+        assert!(text.contains("(0010,0010) | Smith^John"));
+    }
 
     #[test]
     fn export_progress_and_cancellation_preserve_destination_and_remove_temporary_files() {

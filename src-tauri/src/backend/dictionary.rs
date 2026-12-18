@@ -72,12 +72,17 @@ pub async fn inspect_result(
     generation: u64,
     id: usize,
 ) -> Result<Vec<Item>, String> {
-    let (path, criteria) = result_target(&state, generation, id)?;
+    let (path, criteria, expression) = result_target(&state, generation, id)?;
     let dictionary = Arc::clone(&state.dictionary);
     tauri::async_runtime::spawn_blocking(move || {
-        let file = SearchService::inspect_file(&criteria, &path)
-            .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
-            .ok_or_else(|| format!("File no longer matches: {}", path.display()))?;
+        let file = match expression {
+            Some(expression) => {
+                SearchService::inspect_file_expression(&criteria, &expression, &path)
+            }
+            None => SearchService::inspect_file(&criteria, &path),
+        }
+        .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?
+        .ok_or_else(|| format!("File no longer matches: {}", path.display()))?;
         Ok(file
             .items
             .into_iter()
@@ -138,6 +143,31 @@ mod tests {
                 .unwrap_err()
                 .contains("Invalid DICOM Tag")
         );
+    }
+
+    #[test]
+    fn criteria_accepts_tags_without_commas() {
+        for tag in ["00100010", "(00100010)"] {
+            let settings = Settings {
+                tag: tag.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                settings.criteria(false).unwrap().search_tag,
+                Some(Tag(0x0010, 0x0010))
+            );
+        }
+        for tag in ["0011xx01", "(0011xx01)"] {
+            let settings = Settings {
+                tag: tag.into(),
+                private_creator: "ACME".into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                settings.criteria(false).unwrap().private_tag,
+                Some(PrivateTag::parse("(0011,xx01)", "ACME").unwrap())
+            );
+        }
     }
 
     #[test]

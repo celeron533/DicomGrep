@@ -125,7 +125,7 @@ watch(() => props.entries, entries => {
          :style="{ left: `${position.left}px`, top: `${position.top}px`, minWidth: `${position.minWidth}px`, maxHeight: `${position.maxHeight}px` }">
       <div v-for="(entry, index) in entries" :id="`recent-search-option-${index}`" :key="index"
            class="history-option" :class="{ active: activeIndex === index }" role="option"
-           :aria-selected="activeIndex === index" :data-index="index"
+           :aria-selected="activeIndex === index" :data-index="index" :title="entry"
            @mouseenter="activeIndex = index" @mousedown.prevent @click="choose(index)">{{ entry }}</div>
     </div>
   </Teleport>

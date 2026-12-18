@@ -72,7 +72,9 @@ pub fn save_settings(state: State<'_, Backend>, settings: Settings) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use super::super::{FontSize, LanguagePreference, ThemePreference};
+    use super::super::{
+        FontSize, GroupOperator, LanguagePreference, SearchMode, SearchNode, ThemePreference,
+    };
     use super::*;
 
     #[test]
@@ -92,6 +94,8 @@ mod tests {
         let mut settings = read_settings(&path).unwrap();
         assert_eq!(settings.search_path, "C:\\DICOM");
         assert_eq!(settings.history[0].value, "previous");
+        assert_eq!(settings.search_mode, SearchMode::Single);
+        assert_eq!(settings.history[0].search_mode, SearchMode::Single);
         assert_eq!(settings.theme, ThemePreference::System);
         assert_eq!(settings.language, LanguagePreference::System);
         assert_eq!(settings.font_size, FontSize::Default);
@@ -154,5 +158,56 @@ mod tests {
         assert!(read_settings(&path).unwrap_err().contains("parse"));
         fs::write(&path, "broken = [").unwrap();
         assert!(read_settings(&path).unwrap_err().contains("parse"));
+    }
+
+    #[test]
+    fn settings_round_trip_nested_expressions_and_keep_history_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let mut settings = Settings {
+            search_mode: SearchMode::Multiple,
+            search_expression_initialized: true,
+            search_expression: SearchNode::Group {
+                operator: GroupOperator::And,
+                children: vec![
+                    SearchNode::Condition {
+                        tag: "(0010,0010)".into(),
+                        private_creator: String::new(),
+                        value: "Smith".into(),
+                    },
+                    SearchNode::Group {
+                        operator: GroupOperator::Or,
+                        children: vec![
+                            SearchNode::Condition {
+                                tag: "(0008,0060)".into(),
+                                private_creator: String::new(),
+                                value: "CT".into(),
+                            },
+                            SearchNode::Condition {
+                                tag: "(0008,0060)".into(),
+                                private_creator: String::new(),
+                                value: "MR".into(),
+                            },
+                        ],
+                    },
+                ],
+            },
+            ..Default::default()
+        };
+        settings.remember();
+        settings.tag = "(0010,0010)".into();
+        settings.value = "stale single-condition input".into();
+        settings.remember();
+        assert_eq!(settings.history.len(), 1);
+        write_settings(&path, &settings).unwrap();
+        let loaded = read_settings(&path).unwrap();
+        assert_eq!(loaded.search_mode, SearchMode::Multiple);
+        assert_eq!(loaded.search_expression, settings.search_expression);
+        assert_eq!(loaded.history.len(), 1);
+        assert_eq!(loaded.history[0].search_mode, SearchMode::Multiple);
+        assert_eq!(
+            loaded.history[0].search_expression,
+            settings.search_expression
+        );
     }
 }

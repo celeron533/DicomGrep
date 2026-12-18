@@ -72,21 +72,23 @@ fn custom_dictionaries_and_private_selector_are_available_without_changing_help(
         object,
         uids::EXPLICIT_VR_LITTLE_ENDIAN,
     );
-    let output = Command::new(&executable)
-        .arg("--dir")
-        .arg(directory.path())
-        .args([
-            "--tag",
-            "(0011,xx01)",
-            "--private-creator",
-            "ACME",
-            "--value",
-            "SEARCH-ME",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{:?}", output);
-    assert!(stdout(&output).contains("match.dcm"));
+    for tag in ["(0011,xx01)", "0011xx01"] {
+        let output = Command::new(&executable)
+            .arg("--dir")
+            .arg(directory.path())
+            .args([
+                "--tag",
+                tag,
+                "--private-creator",
+                "ACME",
+                "--value",
+                "SEARCH-ME",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert!(stdout(&output).contains("match.dcm"));
+    }
     let output = Command::new(&executable)
         .args(["--tag", "(0011,xx01)"])
         .output()
@@ -117,12 +119,94 @@ fn help_and_version_are_available() {
         "--threads",
         "--pattern",
         "--lookup",
+        "--paths-only",
     ] {
         assert!(stdout(&output).contains(option), "missing {option}");
     }
     let output = command().arg("--version").output().unwrap();
     assert!(output.status.success());
     assert!(stdout(&output).contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn paths_only_outputs_absolute_paths_without_status_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let nested = directory.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    write_dicom(&directory.path().join("first.dcm"), "Smith^John");
+    write_dicom(&nested.join("second.dcm"), "Smith^Jane");
+    write_dicom(&nested.join("other.dcm"), "Doe^Jane");
+    let output = command()
+        .current_dir(directory.path())
+        .args([
+            "--paths-only",
+            "--recursive",
+            "--tag",
+            "00100010",
+            "--value",
+            "Smith",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = stdout(&output);
+    let paths: Vec<_> = text.lines().map(Path::new).collect();
+    assert_eq!(paths.len(), 2, "{text}");
+    assert!(paths.iter().all(|path| path.is_absolute()));
+    assert!(paths.contains(&directory.path().join("first.dcm").as_path()));
+    assert!(paths.contains(&nested.join("second.dcm").as_path()));
+
+    let output = command()
+        .current_dir(directory.path())
+        .args(["--paths-only", "--value", "not present"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+
+    let output = command()
+        .args(["--paths-only", "--lookup", "dict"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+
+    std::fs::write(directory.path().join("bad.dcm"), b"invalid").unwrap();
+    let output = command()
+        .arg("--dir")
+        .arg(directory.path())
+        .args(["--paths-only", "--tag", "00100010", "--value", "Smith"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1);
+    assert_eq!(
+        Path::new(text.trim_end()),
+        directory.path().join("first.dcm")
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("bad.dcm"));
+}
+
+#[cfg(unix)]
+#[test]
+fn paths_only_rejects_unrepresentable_paths_without_output() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    for name in [
+        OsString::from("line\nbreak.dcm"),
+        OsString::from_vec(b"invalid\xff.dcm".to_vec()),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        write_dicom(&directory.path().join(name), "Smith^John");
+        let output = command()
+            .arg("--dir")
+            .arg(directory.path())
+            .arg("--paths-only")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("error:"));
+    }
 }
 
 #[test]

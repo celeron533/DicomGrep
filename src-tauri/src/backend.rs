@@ -8,7 +8,7 @@ mod test_support;
 
 use dicom_grep_core::{
     CancellationToken, Dictionary, DictionaryLoad, MatchPattern, PrivateTag, ResultDicomFile,
-    SearchCriteria, SearchService, Tag,
+    SearchCriteria, SearchService, Tag, TagCondition, TagExpression, TagSelector,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct History {
     search_path: String,
@@ -25,6 +25,53 @@ pub struct History {
     tag: String,
     private_creator: String,
     value: String,
+    search_mode: SearchMode,
+    search_expression: SearchNode,
+    search_expression_initialized: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchMode {
+    #[default]
+    Single,
+    Multiple,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupOperator {
+    #[default]
+    And,
+    Or,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SearchNode {
+    Condition {
+        #[serde(default)]
+        tag: String,
+        #[serde(default)]
+        private_creator: String,
+        #[serde(default)]
+        value: String,
+    },
+    Group {
+        #[serde(default)]
+        operator: GroupOperator,
+        #[serde(default)]
+        children: Vec<SearchNode>,
+    },
+}
+
+impl Default for SearchNode {
+    fn default() -> Self {
+        Self::Group {
+            operator: GroupOperator::And,
+            children: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -73,6 +120,9 @@ pub struct Settings {
     include_subfolders: bool,
     pattern: String,
     search_threads: usize,
+    search_mode: SearchMode,
+    search_expression: SearchNode,
+    search_expression_initialized: bool,
     history: Vec<History>,
     theme: ThemePreference,
     language: LanguagePreference,
@@ -80,6 +130,27 @@ pub struct Settings {
 }
 
 impl Settings {
+    fn base_criteria(&self, in_results: bool) -> Result<SearchCriteria, String> {
+        let match_pattern = match self.pattern.as_str() {
+            "" | "Normal" => MatchPattern::Normal,
+            "Wildcard" => MatchPattern::Wildcard,
+            "Regex" => MatchPattern::Regex,
+            _ => return Err(format!("Invalid pattern: {}", self.pattern)),
+        };
+        Ok(SearchCriteria {
+            search_path: self.search_path.trim().into(),
+            file_types: self.file_types.clone(),
+            search_sop_class_uid: self.sop_class_uid.trim().into(),
+            case_sensitive: self.case_sensitive,
+            whole_word: self.whole_word,
+            include_subfolders: self.include_subfolders,
+            match_pattern,
+            search_in_results: in_results,
+            search_threads: self.search_threads,
+            ..Default::default()
+        })
+    }
+
     fn criteria(&self, in_results: bool) -> Result<SearchCriteria, String> {
         let (search_tag, private_tag) = if !self.private_creator.is_empty() {
             (
@@ -92,57 +163,160 @@ impl Settings {
         } else if self.tag.trim().is_empty() {
             (None, None)
         } else {
+            let tag = self.tag.trim();
+            let tag = tag
+                .strip_prefix('(')
+                .and_then(|inner| inner.strip_suffix(')'))
+                .filter(|inner| inner.len() == 8 && inner.is_ascii())
+                .unwrap_or(tag);
             (
                 Some(
-                    self.tag
-                        .trim()
-                        .parse::<Tag>()
+                    tag.parse::<Tag>()
                         .map_err(|e| format!("Invalid DICOM Tag: {e}"))?,
                 ),
                 None,
             )
         };
-        let match_pattern = match self.pattern.as_str() {
-            "" | "Normal" => MatchPattern::Normal,
-            "Wildcard" => MatchPattern::Wildcard,
-            "Regex" => MatchPattern::Regex,
-            _ => return Err(format!("Invalid pattern: {}", self.pattern)),
-        };
-        Ok(SearchCriteria {
-            search_path: self.search_path.trim().into(),
-            file_types: self.file_types.clone(),
-            search_sop_class_uid: self.sop_class_uid.trim().into(),
-            search_tag,
-            private_tag,
-            search_text: self.value.clone(),
-            case_sensitive: self.case_sensitive,
-            whole_word: self.whole_word,
-            include_subfolders: self.include_subfolders,
-            match_pattern,
-            search_in_results: in_results,
-            search_threads: self.search_threads,
-        })
+        let mut criteria = self.base_criteria(in_results)?;
+        criteria.search_tag = search_tag;
+        criteria.private_tag = private_tag;
+        criteria.search_text = self.value.clone();
+        Ok(criteria)
+    }
+
+    fn search_request(
+        &self,
+        in_results: bool,
+    ) -> Result<(SearchCriteria, Option<TagExpression>), String> {
+        match self.search_mode {
+            SearchMode::Single => Ok((self.criteria(in_results)?, None)),
+            SearchMode::Multiple => {
+                let criteria = self.base_criteria(in_results)?;
+                let expression = self.expression()?;
+                validate_expression_node(&self.search_expression, &criteria, "root")?;
+                SearchService::validate_expression(&criteria, &expression).map_err(|error| {
+                    if matches!(error, dicom_grep_core::SearchError::Regex(_)) {
+                        "invalid_search_expression:root:regex".to_owned()
+                    } else {
+                        format!("invalid_search_expression:root:expression:{error}")
+                    }
+                })?;
+                Ok((criteria, Some(expression)))
+            }
+        }
+    }
+
+    fn expression(&self) -> Result<TagExpression, String> {
+        fn convert(node: &SearchNode, path: &str) -> Result<TagExpression, String> {
+            match node {
+                SearchNode::Condition {
+                    tag,
+                    private_creator,
+                    value,
+                } => {
+                    if tag.trim().is_empty() {
+                        return Err(format!("invalid_search_expression:{path}:tag_required"));
+                    }
+                    let selector = if !private_creator.is_empty() {
+                        TagSelector::Private(
+                            PrivateTag::parse(tag, private_creator)
+                                .map_err(|_| format!("invalid_search_expression:{path}:tag"))?,
+                        )
+                    } else {
+                        let tag_text = tag.trim();
+                        let tag_text = tag_text
+                            .strip_prefix('(')
+                            .and_then(|inner| inner.strip_suffix(')'))
+                            .filter(|inner| inner.len() == 8 && inner.is_ascii())
+                            .unwrap_or(tag_text);
+                        TagSelector::Numeric(
+                            tag_text
+                                .parse::<Tag>()
+                                .map_err(|_| format!("invalid_search_expression:{path}:tag"))?,
+                        )
+                    };
+                    Ok(TagExpression::Condition(TagCondition {
+                        selector,
+                        value: value.clone(),
+                    }))
+                }
+                SearchNode::Group { operator, children } => {
+                    if children.is_empty() {
+                        return Err(format!("invalid_search_expression:{path}:empty_group"));
+                    }
+                    let children = children
+                        .iter()
+                        .enumerate()
+                        .map(|(index, child)| convert(child, &format!("{path}.{}", index + 1)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(match operator {
+                        GroupOperator::And => TagExpression::And(children),
+                        GroupOperator::Or => TagExpression::Or(children),
+                    })
+                }
+            }
+        }
+
+        convert(&self.search_expression, "root")
     }
 
     fn remember(&mut self) {
+        let (tag, private_creator, value, search_expression) = match self.search_mode {
+            SearchMode::Single => (
+                self.tag.clone(),
+                self.private_creator.clone(),
+                self.value.clone(),
+                SearchNode::default(),
+            ),
+            SearchMode::Multiple => (
+                String::new(),
+                String::new(),
+                String::new(),
+                self.search_expression.clone(),
+            ),
+        };
         let entry = History {
             search_path: self.search_path.clone(),
             file_types: self.file_types.clone(),
             sop_class_uid: self.sop_class_uid.clone(),
-            tag: self.tag.clone(),
-            private_creator: self.private_creator.clone(),
-            value: self.value.clone(),
+            tag,
+            private_creator,
+            value,
+            search_mode: self.search_mode,
+            search_expression,
+            search_expression_initialized: self.search_mode == SearchMode::Multiple,
         };
-        self.history.retain(|h| {
-            h.search_path != entry.search_path
-                || h.file_types != entry.file_types
-                || h.sop_class_uid != entry.sop_class_uid
-                || h.tag != entry.tag
-                || h.private_creator != entry.private_creator
-                || h.value != entry.value
-        });
+        self.history.retain(|h| h != &entry);
         self.history.insert(0, entry);
         self.history.truncate(10);
+    }
+}
+
+fn validate_expression_node(
+    node: &SearchNode,
+    criteria: &SearchCriteria,
+    path: &str,
+) -> Result<(), String> {
+    match node {
+        SearchNode::Condition { value, .. } => {
+            if criteria.match_pattern == MatchPattern::Regex {
+                let mut leaf_criteria = criteria.clone();
+                leaf_criteria.search_text = value.clone();
+                leaf_criteria
+                    .validate_search_text()
+                    .map_err(|_| format!("invalid_search_expression:{path}:regex"))?;
+            }
+            Ok(())
+        }
+        SearchNode::Group { children, .. } => {
+            if children.is_empty() {
+                return Err(format!("invalid_search_expression:{path}:empty_group"));
+            }
+            for (index, child) in children.iter().enumerate() {
+                validate_expression_node(child, criteria, &format!("{path}.{}", index + 1))?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -190,6 +364,8 @@ struct SearchState {
     working: bool,
     cancellation: Option<CancellationToken>,
     criteria: Option<SearchCriteria>,
+    expression: Option<TagExpression>,
+    path_output_root: Option<Result<dicom_grep_core::PathOutputRoot, String>>,
     results: Vec<FileRow>,
     paths: Vec<PathBuf>,
     total: usize,
