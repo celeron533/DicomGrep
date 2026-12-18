@@ -683,7 +683,8 @@ fn collect_filenames(
         match entry {
             Ok(entry)
                 if entry.file_type().is_file()
-                    && pattern.matches_path_with(Path::new(entry.file_name()), options) =>
+                    && pattern
+                        .matches_with(entry.file_name().to_string_lossy().as_ref(), options) =>
             {
                 filenames.push(entry.into_path());
             }
